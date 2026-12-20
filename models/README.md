@@ -10,7 +10,7 @@ We prefer Qwen4-35B-A3B on Radiance for long autonomous coding and long prompts.
 |---|---|---:|---:|---:|---|
 | [Qwen4-35B-A3B](qwen4-35b-a3b/README.md) | Radiance 2.11.0 + IQ4R-V4 DFlash2 | 72.5/100 | 103.0 | 58.38 s (`qwen-high-r1`, Vulkan) | 3/3 at 300K, 2/3 at 400K (67.24 s wait) |
 | [Inkling 2 Mini](inkling-2-mini/README.md) | Nib HIP + GSQ IQ3_S DFlash2 | 72.5/100 | 73.1 | 30.08 s (`nib-low-1`) | 307K allocated; no cold 300K lookup test |
-| [Muse Glimmer 1.5 30B](muse-glimmer-1.5-30b/README.md) | llama.cpp Vulkan + UD-Q3_K_XL adaptive DF2 | 64.5/100 | 45.9 | 36.17 s (`code-long-r1`) | Reliable at 120K; missed labels at 250K+ |
+| [Muse Glimmer 1.5 30B](muse-glimmer-1.5-30b/README.md) | llama.cpp Vulkan + UD-Q3_K_XL adaptive DF2 | [70.5/100 split](split-kv.md), 64.5 uniform | 46.5 / 45.9 | 36.17 s (`code-long-r1`) | Both missed labels at 250K and 300K |
 | [NemoChonk Nano 95B](nemochonk-nano-95b/README.md) | Maya-S HIP (short) / Strata Compact (long) | stopped (13.6 t/s) | 13.6 | 120.66 s (`maya-stage65-r2`) | Heavy SSD streaming at 32 GB RAM |
 | [Nemotron Cascade 3 30B](nemotron-cascade-3-30b/README.md) | llama.cpp Vulkan + Q4_0 experts / Q8_0 | not run on Openbot | — | 372.22 s (1/2 clean) | Hit 14-call cap on shuttle |
 

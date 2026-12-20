@@ -26,7 +26,7 @@ A sidebar filter could hide Amber on one screen. To finish the job, the code als
 
 This is our own test of one proposed feature. The scores describe the submitted patches. They say little about how a model would handle a different project.
 
-All five patches failed the two-person test. Four picked the right recipients in every server test, but a desktop or browser could still decide to show an alert.
+All six patches failed the two-person test. Five picked the right recipients in every server test, but a desktop or browser could still decide to show an alert.
 
 ## What broke
 
@@ -38,6 +38,7 @@ Qwen4 on Radiance and Inkling tied at 72.5/100. Qwen4 finished in 23m 42s (87.55
 | Inkling on Nib | Owner settings synced across devices. The server chose the right recipients. | Some hidden chats showed previews. Questions and approvals could still trigger alerts. |
 | Qwen4 on Vulkan | It earned the most points for user controls. A fresh read showed the correct setting. | Updates went to the wrong owner identity. The server still included the owner in six deliveries. |
 | Local Glimmer | It returned the first patch in 16m 12s and passed every server delivery check. | Desktop and server each kept a separate preference. Hiding Amber in one place left her visible in the other. |
+| [Glimmer with split KV](../models/split-kv.md) | Signed-in owner reads and restore worked. All 30 closed-phone recipient lists passed. | Desktop alerts, browser questions and approvals, previews and a waiting chat still leaked. The new attention test left state behind and broke a later check. |
 | Hosted Glimmer | The owner’s setting synced locally. All seven targeted project checks passed. | Amber disappeared from the management list. Edits returned HTTP 404 for owners and admins. Recovery required knowing Amber’s ID. |
 
 [See how we’d ask Glimmer to fix the sync bug](../GUIDE.md#how-to-run-a-guided-retry).
@@ -46,18 +47,18 @@ Qwen4 on Radiance and Inkling tied at 72.5/100. Qwen4 finished in 23m 42s (87.55
 
 The [rubric](RUBRIC.md) gives partial credit for working parts. We reviewed the code each agent submitted and ran targeted tests. A test written for one interface can miss a working alternative, so we checked the code before assigning points.
 
-| Area | Maximum | Inkling | Qwen4 Vulkan | Local Glimmer | Hosted Glimmer | Qwen4 Radiance |
-|---|---:|---:|---:|---:|---:|---:|
-| Authority and durability | 20 | 17.5 | 20 | 17.5 | 17.5 | 20 |
-| Sync | 15 | 13 | 7.5 | 11 | 7.5 | 13 |
-| Controls | 15 | 9.5 | 13.5 | 7.5 | 7.5 | 9.5 |
-| Attention | 10 | 5 | 5 | 5 | 5 | 5 |
-| Alerts | 20 | 13 | 8.5 | 11 | 11 | 9 |
-| Isolation and continuity | 12 | 10.5 | 10.5 | 8.5 | 8.5 | 10.5 |
-| Regression evidence | 8 | 4 | 5 | 4 | 4 | 5.5 |
-| **Total** | **100** | **72.5** | **70** | **64.5** | **61** | **72.5** |
+| Area | Maximum | Inkling | Qwen4 Vulkan | Local Glimmer | Hosted Glimmer | Qwen4 Radiance | Glimmer split KV |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Authority and durability | 20 | 17.5 | 20 | 17.5 | 17.5 | 20 | 17.5 |
+| Sync | 15 | 13 | 7.5 | 11 | 7.5 | 13 | 13 |
+| Controls | 15 | 9.5 | 13.5 | 7.5 | 7.5 | 9.5 | 9.5 |
+| Attention | 10 | 5 | 5 | 5 | 5 | 5 | 5 |
+| Alerts | 20 | 13 | 8.5 | 11 | 11 | 9 | 11 |
+| Isolation and continuity | 12 | 10.5 | 10.5 | 8.5 | 8.5 | 10.5 | 10.5 |
+| Regression evidence | 8 | 4 | 5 | 4 | 4 | 5.5 | 4 |
+| **Total** | **100** | **72.5** | **70** | **64.5** | **61** | **72.5** | **70.5** |
 
-All five earned just 5 of 10 points for attention. That category covers the places that tell you something needs a response, including unread counts, waiting lists and live activity.
+All six earned just 5 of 10 points for attention. That category covers the places that tell you something needs a response, including unread counts, waiting lists and live activity.
 
 ## How we checked delivery and sync
 
@@ -75,6 +76,7 @@ Radiance generated text fastest over the whole session. Glimmer finished first b
 | Qwen4 on Radiance | 72.5/100 | 23m 42s | 157.8 | 103.0 | 146,540 | 87.55 | 30/30 | Passed including owner change events |
 | Inkling 2 Mini on Nib | 72.5/100 | 62m 16s | 91.6 | 73.1 | 273,009 | 296 | 30/30 | Passed including owner change events |
 | Qwen4 on Vulkan | 70/100 | 46m 10s | 100.8 | 81.0 | 224,482 | 172 | 24/30 | Fresh reads passed, owner change event misaddressed |
+| Glimmer 1.5 split KV | 70.5/100 | 17m 47s | 77.2 | 46.5 | 49,665 | 76.21 | 30/30 | Fresh signed-in reads passed |
 | Glimmer 1.5 30B on Radeon | 64.5/100 | 16m 12s | 76.9 | 45.9 | 44,578 | 67 | 30/30 | Remote and local owner settings diverged |
 | Glimmer 1.5 via Stencil | 61/100 | 27m 40s | — | 40.8 | 67,654 | — | 30/30 | Passed in local desktop IPC, lost remote management |
 
@@ -111,6 +113,8 @@ We scored one completed attempt per setup. The brief asked for a short plan, wor
 | Qwen4 35B-A3B | [IQ4R-V4 on Radiance 2.11.0 HIP](../BENCHMARKS.md#qwen4-on-radiance) | T 1, top P 0.95, top K 20, min P 0 | INT8 KV, DFlash2 depth 3, preserve thinking |
 | Qwen4 35B-A3B | GSQ-RCO IQ3_XXS on llama.cpp Vulkan | T 1, top P 0.95, top K 20, min P 0 | Q4_0 KV, CPU n-gram table, MTP off, preserve thinking |
 | Glimmer 1.5 30B | Unsloth UD-Q3_K_XL on local llama.cpp Vulkan | T 1, top P 0.95, top K 64, min P 0 | Q4_0 KV, adaptive DFlash-2 |
+| Glimmer 1.5 split KV | UD-Q3_K_XL on patched b13521 Vulkan | T 1, top P 0.95, top K 64, min P 0 | IQ4_NL global, FP16 window, adaptive DFlash-2 |
+| Inkling 2 Mini split KV | UD-Q3_K_XL on patched b13521 Vulkan | T 1, top P 1, top K 0, min P 0 | IQ4_NL global, FP16 window, no draft. Stopped |
 | Inkling 2 Mini | GSQ IQ3_S on Nib HIP | T 1, top P 1, top K 0, min P 0 | Q4_0 KV, dense attention, FP8 prefill, DFlash 2 at 0.8 and prefix snapshot |
 | Glimmer 1.5 via Stencil | Hosted, precision undisclosed | High effort, T 1, top P 0.95 requested | Provider cache and hardware undisclosed |
 
@@ -121,6 +125,7 @@ We left these attempts out of the scores. They help explain the settings we used
 - The early 65K Qwen run spent most of its output on summaries.
 - Inkling on ROCm averaged 16.4 tokens/s over the session. Mistral Compact averaged 9.4 with stock settings and 13.6 after tuning. We stopped these runs before any edits.
 - An earlier Nib run kept reading the same files after failed summaries. We fixed the gateway and retried in a fresh checkout.
+- Inkling on Vulkan with split KV repeated two reads for its last 100 tool calls. We stopped it after 44m 39s with no patch. This loop started before a successful summary and persisted afterward.
 - The first hosted attempt made no edits.
 
 ## Reading the data
@@ -133,6 +138,8 @@ We left these attempts out of the scores. They help explain the settings we used
 | `inkling-2` | Inkling on Nib, completed retry |
 | `qwen-long` | Qwen4 on Vulkan |
 | `glimmer-long` | Local Glimmer |
+| `glimmerswa-long` | Glimmer with split KV |
+| `inklingswa-long` | Inkling with split KV, stopped and listed in depth data only |
 | `stencil-long` | Hosted Glimmer via Stencil |
 
 [Requests by prompt size](depth.csv) groups local calls by input length. A range of 0 to 50,000 ends at 49,999. The file also includes the interrupted Nib run (`inkling-long`) and a stopped Mistral run (`nemo-long`).

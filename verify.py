@@ -47,10 +47,16 @@ def check_links():
 
 def check_repairs():
     data = records("results/overview.csv")
-    check(len(data) == len({r["tag"] for r in data}) == 126, "overview tags")
+    check(len(data) == len({r["tag"] for r in data}) == 144, "overview tags")
+    for model in ("g3", "ink"):
+        for layout, kv, window in (("split", "iq4_nl", "f16"), ("uniform", "q4_0", "")):
+            tag = f"swa-{model}-{layout}-r1"
+            row = next(r for r in data if r["tag"] == tag)
+            check((row["kv"], row["kv_v"], row["kv_swa"], row["ctx"]) ==
+                  (kv, kv, window, "307200"), tag)
     tasks = {r["tag"]: r for r in data if r["mode"] == "repository"}
     pairs = table("BENCHMARKS.md", "| Run | Profile | Capacity")
-    check(len(tasks) == 40 and len({row[0] for row in pairs}) == 20, "repair pairs")
+    check(len(tasks) == 48 and len({row[0] for row in pairs}) == 24, "repair pairs")
     for row in pairs:
         pair = [tasks[f"omp-{row[0]}-{name}"] for name in ("credit", "shuttle")]
         check(sum(int(r["generated_tokens"]) for r in pair) == int(row[6]), row[0])
@@ -71,7 +77,7 @@ def check_openbot():
     scores = table("openbot-eval/README.md", "| Area | Maximum")
     columns = {"Inkling": "inkling-2", "Qwen4 Vulkan": "qwen-long",
                "Local Glimmer": "glimmer-long", "Hosted Glimmer": "stencil-long",
-               "Qwen4 Radiance": "radiance-long"}
+               "Qwen4 Radiance": "radiance-long", "Glimmer split KV": "glimmerswa-long"}
     header = next(line for line in (ROOT / "openbot-eval/README.md").read_text().splitlines()
                   if line.startswith("| Area | Maximum"))
     check(header.strip("| ").split(" | ")[2:] == list(columns), "Openbot score columns")
@@ -79,7 +85,7 @@ def check_openbot():
     check(len(scores) == 8, "Openbot category count")
     summary = table("openbot-eval/README.md", "| Submission | Review")
     labels = ["Inkling 2 Mini on Nib", "Qwen4 on Vulkan", "Glimmer 1.5 30B on Radeon",
-              "Glimmer 1.5 via Stencil", "Qwen4 on Radiance"]
+              "Glimmer 1.5 via Stencil", "Qwen4 on Radiance", "Glimmer 1.5 split KV"]
     by_label = {row[0]: row[1:] for row in summary}
     check(len(summary) == len(runs) and set(by_label) == set(labels), "Openbot summary")
     for label, run in zip(labels, runs):
@@ -105,7 +111,7 @@ def check_guide():
     runs = {row["run"]: row for row in records("openbot-eval/runs.csv")}
     names = {"Local Glimmer": "glimmer-long", "Hosted Glimmer via Stencil": "stencil-long",
              "Qwen4 on Vulkan": "qwen-long", "Qwen4 on Radiance": "radiance-long",
-             "Inkling on Nib": "inkling-2"}
+             "Inkling on Nib": "inkling-2", "Local Glimmer, split KV": "glimmerswa-long"}
     rows = table("GUIDE.md", "| Deployment | First edit")
     check({row[0] for row in rows} == names.keys(), "guide deployments")
     for name, *cells in rows:
@@ -140,4 +146,4 @@ if __name__ == "__main__":
     check_repairs()
     check_openbot()
     check_guide()
-    print("Checked local links, guide tables, 126 records, 20 repair pairs and 5 Openbot scores.")
+    print("Checked local links, guide tables, 144 records, 24 repair pairs and 6 Openbot scores.")

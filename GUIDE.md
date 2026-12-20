@@ -41,6 +41,7 @@ We asked each agent to implement “Hide for me” across the [Openbot server an
 | Deployment | First edit | Finished | Output tokens | Summaries | Review |
 |---|---:|---:|---:|---:|---:|
 | Local Glimmer | 2m 54s | 16m 12s | 44,578 | 0 | 64.5/100 |
+| Local Glimmer, split KV | 3m 00s | 17m 47s | 49,665 | 0 | 70.5/100 |
 | Qwen4 on Radiance | 3m 19s | 23m 42s | 146,540 | 1 | 72.5/100 |
 | Hosted Glimmer via Stencil | 5s | 27m 40s | 67,654 | 1 | 61/100 |
 | Qwen4 on Vulkan | 3m 42s | 46m 10s | 224,482 | 2 | 70/100 |

@@ -23,7 +23,9 @@ The **Seconds** column tells you how long you waited. The rate in **tokens per s
 - **Capacity** is the space available for the conversation. **Reused** counts tokens the engine already processed and kept in its cache.
 - **GPU Wh** measures energy used by the graphics card. **W** measures power at a given moment or averaged over an interval.
 
-The [overview CSV](results/overview.csv) has 126 records. Some engine experiments have extra measurements here. Run names connect related rows across tables. A blank or dash means the measurement was unavailable or didn’t apply.
+The [overview CSV](results/overview.csv) has 144 records. Some engine experiments have extra measurements here. Run names connect related rows across tables. A blank or dash means the measurement was unavailable or didn’t apply.
+
+[Split KV results](models/split-kv.md) compare two cache layouts at matched prompt depths. `swa` identifies the patched engine, not the layout. `kv_swa` records an explicit sliding-window override. Blank means no override. The `swa-*-uniform` controls use Q4_0 throughout.
 
 ## Coding tasks
 
@@ -44,6 +46,10 @@ Each agent started with fresh copies of two broken projects. The invoice code al
 | nib-low-1 | nib | 307200 | low / T=1 | 2/2 | 11 | 3453 | 1908 | 136.5 | 114.8 | 30.08 | 2.35 |
 | nib-none-1 | nib | 307200 | none / T=1 | 2/2 | 12 | 4135 | 2517 | 139.4 | 117.0 | 35.34 | 2.75 |
 | code-long-r1 | code-long | 65536 | low / T=0 | 2/2 | 11 | 2113 | 583 | 84.8 | 58.4 | 36.17 | 2.59 |
+| swa-g3-low-r1 | glimmer-swa | 131072 | low / T=0 | 2/2 | 11 | 2292 | 579 | 83.4 | 57.7 | 39.73 | 2.73 |
+| swa-ink-low-r1 | inkling-swa | 307200 | low / T=0 | 2/2 | 9 | 3177 | 1337 | 64.7 | 52.6 | 60.41 | 3.87 |
+| swa-g3-high-r1 | glimmer-swa | 131072 | high / T=1 | 2/2 | 13 | 4453 | 2121 | 73.1 | 61.0 | 72.95 | 5.51 |
+| swa-ink-high-r1 | inkling-swa | 307200 | high / T=1 | 2/2 | 14 | 8317 | 3981 | 59.7 | 53.2 | 156.35 | 9.90 |
 | code-fixed-r1 | code-fixed | 65536 | low / T=0 | 2/2 | 12 | 2634 | 737 | 82.1 | 60.8 | 43.35 | 3.27 |
 | inkling-r1 | inkling | 65536 | low / T=0 | 2/2 | 8 | 2279 | 1206 | 65.2 | 50.0 | 45.58 | 2.98 |
 | qwen-high-r1 | qwen-code | 65536 | high / T=1 | 2/2 | 14 | 7344 | 1997 | 145.7 | 125.8 | 58.38 | 3.46 |

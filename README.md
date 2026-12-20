@@ -12,15 +12,17 @@ Radiance (v2.11.0, on [Codeberg](https://codeberg.org/StillDeadcode/radiance)) i
 
 On our full [Openbot coding test](openbot-eval/README.md), Qwen4 on Radiance tied Inkling 2 Mini on Nib for the highest score (72.5/100) while finishing in 23m 42s instead of 62m 16s and using 87.55 Wh of GPU energy instead of 296 Wh. On [cold long-context lookups](BENCHMARKS.md#qwen4-on-radiance), it read 400,090 tokens in 67.24 s (compared to 140.97 s on Strata) and found more labels than Strata at both 300K and 400K.
 
-Two limits matter. First, none of the five Openbot patches passed the full two-person privacy scenario, because desktop and browser alerts can still leak and pinned chats can stay visible. Second, every long Radiance JSON reply included Markdown fences that broke strict JSON parsing. Do not trust exact ID lookups from long prompts without a search tool.
+Two limits matter. First, none of the six Openbot patches passed the full two-person privacy scenario, because desktop and browser alerts can still leak and pinned chats can stay visible. Second, every long Radiance JSON reply included Markdown fences that broke strict JSON parsing. Do not trust exact ID lookups from long prompts without a search tool.
+
+[Split KV on Glimmer and Inkling](models/split-kv.md) fit 307,200 tokens on this card. Keeping sliding windows in FP16 did not improve first-try recall or consistently raise throughput over uniform Q4_0. Glimmer scored 70.5/100 on Openbot but still leaked alerts. Inkling repeated two reads and produced no patch. We kept our defaults.
 
 ## What the Openbot test asks
 
 [Openbot](https://github.com/openbot-hub/openbot) lets several people share a server and work with AI agents in one place. At the version we tested, hiding an agent changed the list for everyone, and muting it kept the chat in your list.
 
-The ["Hide for me" issue](https://github.com/openbot-hub/openbot/issues/11831#issuecomment-7849948145) asks for a personal hide setting. We turned that request into a coding test. Five setups (Qwen4 on Radiance, Qwen4 on Vulkan, Inkling 2 Mini on Nib, local Glimmer 1.5 30B, and hosted Glimmer via Stencil) each started from the same copy of Openbot and got one uninterrupted attempt. Then we reviewed and tested every patch independently.
+The ["Hide for me" issue](https://github.com/openbot-hub/openbot/issues/11831#issuecomment-7849948145) asks for a personal hide setting. We turned that request into a coding test. Six setups completed it: Qwen4 on Radiance and Vulkan, Inkling 2 Mini on Nib, two local Glimmer cache configurations, and hosted Glimmer via Stencil. Each started from the same copy of Openbot. We reviewed and tested every patch independently.
 
-Four patches picked the right recipients in all 30 simulated phone tests. None got the full end-to-end scenario right.
+Five patches picked the right recipients in all 30 simulated phone tests. None got the full end-to-end scenario right.
 
 ## Which setup to pick
 
@@ -33,7 +35,7 @@ Keep thinking enabled for feature work. Start with Qwen4 on Radiance at high eff
 | Fix a small bug with tools | [Inkling on Nib, low effort](openbot-eval/REPAIRS.md) | Fixed two repos in 30.08 s and passed all 40 tests. |
 | Revise a function in chat | [Glimmer, low effort](openbot-eval/DIALOGUE.md) | Passed all three rounds in 13.72 s total. |
 
-Radiance and Nib are the engines that run the models. Changing the engine also changes how weights are compressed and how tokens are drafted. Four Openbot runs used this PC, and the fifth used a hosted service for comparison.
+Radiance and Nib are the engines that run the models. Changing the engine also changes how weights are compressed and how tokens are drafted. Five completed Openbot runs used this PC. One used a hosted service for comparison.
 
 ## Why tokens per second can mislead
 
@@ -60,7 +62,7 @@ Hardware: Radeon RX 9070 XT (16 GB VRAM), Ryzen 5 7600X, 32 GB DDR5-6000 (two 16
 - Request examples and checksums: [SAMPLING.md](SAMPLING.md), [results/models.txt](results/models.txt), and [results/engines.tsv](results/engines.tsv).
 - Full tables: [BENCHMARKS.md](BENCHMARKS.md), [small repairs](openbot-eval/REPAIRS.md), and [long tool sessions](BENCHMARKS.md#agent-sessions).
 - Memory and speed experiments: [STRATA-NEMO.md](STRATA-NEMO.md) and [openbot-eval/SPEED.md](openbot-eval/SPEED.md#maya-s-on-hip).
-- Raw CSV files: [126 benchmark records](results/overview.csv), [Openbot runs](openbot-eval/runs.csv), and [requests by prompt size](openbot-eval/depth.csv).
+- Raw CSV files: [144 benchmark records](results/overview.csv), [Openbot runs](openbot-eval/runs.csv), and [requests by prompt size](openbot-eval/depth.csv).
 
 Run `python3 verify.py` with Python 3.10 or newer to check tables, scores, and local links using the standard library only.
 

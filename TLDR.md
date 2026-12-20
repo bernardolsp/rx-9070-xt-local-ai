@@ -31,10 +31,11 @@ cold_lookup_labels: "250K: 2/3, 300K: 3/3, 400K: 2/3 (all wrapped JSON in Markdo
 | Qwen4-35B-A3B | IQ4R-V4 + DFlash2 | Radiance 2.11.0 HIP | 72.5 | 103.0 | 157.8 | 23m 42s | 146,540 | 87.55 | 30/30 | pass | pass |
 | Inkling 2 Mini | GSQ IQ3_S + DFlash2 | Nib HIP | 72.5 | 73.1 | 91.6 | 62m 16s | 273,009 | 296.34 | 30/30 | pass | pass |
 | Qwen4-35B-A3B | GSQ-RCO IQ3_XXS | llama.cpp Vulkan | 70.0 | 81.0 | 100.8 | 46m 10s | 224,482 | 172.00 | 24/30 | fresh read only | pass |
+| Muse Glimmer 1.5 30B | UD-Q3_K_XL + adaptive DF2 | Vulkan split KV | 70.5 | 46.5 | 77.2 | 17m 47s | 49,665 | 76.21 | 30/30 | signed-in reads pass | pass |
 | Muse Glimmer 1.5 30B | UD-Q3_K_XL + adaptive DF2 | llama.cpp Vulkan (local) | 64.5 | 45.9 | 76.9 | 16m 12s | 44,578 | 67.36 | 30/30 | diverged | pass |
 | Muse Glimmer 1.5 30B | undisclosed (hosted) | Stencil | 61.0 | 40.8 | — | 27m 40s | 67,654 | — | 30/30 | pass | fail (404) |
 
-All five completed submissions failed the full end-to-end personal-hiding scenario.
+All six completed submissions failed the full end-to-end personal-hiding scenario. [Split KV](models/split-kv.md) did not improve first-try recall or consistently raise throughput. The separate Inkling split run stalled without a patch.
 
 ## Short repo repairs (two isolated Python repos, 34 hidden + 6 visible tests)
 
