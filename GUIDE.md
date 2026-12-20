@@ -2,21 +2,40 @@
 
 [Results](README.md) · [Full Openbot evaluation](openbot-eval/README.md) · [Sampling settings](SAMPLING.md)
 
-On our [Openbot test](openbot-eval/README.md#about-openbot), the job was to let one person hide an AI chat across their devices while everyone else on the shared server kept using it.
+**We’d start with Qwen4 on Radiance and keep thinking on for feature work.** In [Openbot](openbot-eval/README.md#about-openbot), hiding a chat for one person meant tracing a preference from a phone to the server, desktop and browser. Qwen4 at high effort tied for the best review score and finished in 23m 42s. Its patch still let some unwanted alerts through.
 
-We’d try **Qwen4 on Radiance** first for a feature that spans several apps. If you want to review an early patch and guide the next change, try **local Glimmer**. On Openbot, Glimmer got the patch back sooner. Qwen4 got the owner’s settings to sync between devices.
+For a smaller job, ask one question first. **How will I know the fix is right?** If you can reproduce the bug and check the result in seconds, a quick first attempt can be worthwhile. If you need the model to work out what could break, keep thinking on.
 
-[Compare first attempts](#first-attempts) · [Try a guided retry](#how-to-run-a-guided-retry) · [Find the exact settings](#what-we-tuned)
+[When to turn thinking off](#why-we-sometimes-turn-thinking-off) · [When to choose another model](#when-to-choose-another-model) · [Compare first attempts](#first-attempts) · [Try a guided retry](#how-to-run-a-guided-retry) · [Exact settings](#what-we-tuned)
 
-## Small changes
+## Why we sometimes turn thinking off
 
-| Task | Start with | What to watch |
+Suppose an invoice allocates a credit to the wrong line. You have a failing test, you know the expected amounts and you can check the other invoices after the fix. That’s when we’d try **direct mode**. Qwen4 skips the separate reasoning step and can still read the code, edit it and run the tests.
+
+We tried three settings on the same [invoice and shuttle repairs](openbot-eval/REPAIRS.md). All three passed **40 out of 40 checks**. The direct run finished about 31 seconds sooner than high effort because it generated far less text. Its generation rate was actually slower.
+
+| Qwen4 on Vulkan | Both repairs | Output tokens | Decode tokens/s | GPU energy |
+|---|---:|---:|---:|---:|
+| Thinking off | 27.63 s | 2,598 | 132.8 | 1.02 Wh |
+| Low effort | 72.44 s | 10,046 | 157.5 | 4.42 Wh |
+| High effort | 58.38 s | 7,344 | 145.7 | 3.46 Wh |
+
+**Why did low effort take longest?** It generated 7,324 tokens on the shuttle fix alone. An effort setting doesn’t put a hard limit on reply length. We also changed [sampling settings](#qwen4-direct-and-long-context) between runs. With one attempt per setting, we can’t say how much time the thinking switch alone saved.
+
+**Where would we keep thinking on?** Consider a small change to notification rules. It might affect an owner, an admin and another member differently. In the [first round of our chat test](openbot-eval/DIALOGUE.md), Qwen4 direct passed only 4 of 8 cases. High effort passed all 8. Direct mode caught up on the next turn. If we’d accepted the first answer, we’d have missed those four failures.
+
+Our rule of thumb is to try direct mode when a mistake is cheap to catch. Run the tests and inspect the diff. If a test still fails, give the failing case to the model with thinking enabled. For unclear requirements, permissions or changes across devices, start with thinking enabled and review the result independently.
+
+**What we’ve measured so far.** These small Qwen4 tests used llama.cpp on Vulkan. We haven’t repeated the repairs, chat exercise or four Python functions on Radiance. The [Radiance Openbot run](openbot-eval/README.md#trial-design) used high effort. Its score tells us how that setup performed on one feature. We haven’t compared reasoning levels on Openbot.
+
+## When to choose another model
+
+| If you need… | We’d try | Why |
 |---|---|---|
-| Change the requirements as you chat | [Inkling on Nib](#inkling-effort-and-prompt-reuse), effort `none` | It passed all three [rounds](openbot-eval/DIALOGUE.md) in 4.63 s. Glimmer at low effort took 13.72 s. |
-| Fix a bug you can test thoroughly | [Qwen4 direct](#qwen4-direct-and-long-context) | It finished both repairs in 27.63 s but passed just 8 of 36 cases on a separate [cache problem](BENCHMARKS.md#coding-with-a-larger-output-budget). |
-| Make edits with tools while Inkling is loaded | Inkling on Nib, effort `low` | It took 30.08 s for both repairs. Loading another model could cost more than the 2.45 s you’d save. |
-
-The settings matter even on tiny jobs. On the [same two repairs](BENCHMARKS.md#oh-my-pi-repository-tasks), Qwen4 at low effort took 72.44 s, twice Glimmer’s 36.17 s. Turning thinking off and changing the sampling settings put Qwen4 first.
+| Quick revisions to one function in chat | [Inkling on Nib](#inkling-effort-and-prompt-reuse), effort `none` | It passed [all three rounds](openbot-eval/DIALOGUE.md) in 4.63 s total. Qwen4 direct took 14.86 s. |
+| A first patch to review as soon as possible | [Local Glimmer](#first-attempts) | It finished Openbot 7m 30s before Qwen4 on Radiance. Its patch left the owner’s desktop and server out of sync. We haven’t timed the follow-up fixes. |
+| A complete function within a tight output limit | [Glimmer with adaptive drafting](BENCHMARKS.md#python-coding-checks) | At 1,792 tokens per function, Glimmer passed 4/4. Qwen4 on Vulkan passed 2/4 and ran out of space twice. |
+| Small repairs while Inkling is already loaded | [Inkling on Nib](#inkling-effort-and-prompt-reuse), effort `low` | Both fixes took 30.08 s. Switching to Qwen4 could cost more than the 2.45 s difference. |
 
 ## First attempts
 
@@ -99,11 +118,17 @@ Keep stable instructions and tool schemas first. Append the new requirement or f
 
 ### Qwen4 direct and long context
 
-**Small fixes.** We used GSQ-RCO IQ3_XXS on Vulkan, Q8_0 KV, 65,536 tokens and two-token multi-token prediction (MTP). We disabled thinking and set temperature 0.7, top P 0.8, top K 20 and presence penalty 1.5. With low effort and greedy sampling, the MTP pair took 72.44 s. Changing both reasoning and sampling prevents attributing the difference to one switch.
+**Small fixes.** All three [repair runs](BENCHMARKS.md#oh-my-pi-repository-tasks) used GSQ-RCO IQ3_XXS on Vulkan, Q8_0 KV, a 65,536-token context and two-token prediction (MTP).
+
+- **Direct** used `enable_thinking: false`, temperature 0.7, top P 0.8, top K 20 and presence penalty 1.5.
+- **Low** kept thinking on and used greedy decoding at temperature zero.
+- **High** used the [Qwen4 thinking settings](SAMPLING.md#sampling-settings) at temperature 1.
+
+In the tested llama.cpp template, use one control at a time. Combining low effort with disabled thinking caused a template error.
 
 **Openbot.** We used [Radiance with IQ4R-V4 and DFlash2](BENCHMARKS.md#qwen4-on-radiance), INT8 KV and 307,200 tokens. We requested high effort with thinking preserved, temperature 1, top P 0.95, top K 20 and min P 0.
 
-**Long logs.** Its separate cold lookups recovered all three labels at 300K but only two at 400K. Validate the response format before using it in automation.
+**Long logs.** In a separate lookup test with thinking off, Radiance recovered all three labels at 300K but only two at 400K. Validate the response format before using it in automation.
 
 The [Vulkan long-context test](BENCHMARKS.md#agent-sessions) used a different profile. With Q4_0 KV and a 307,200-token slot, Qwen4 found the requested labels at 250,272 input tokens and missed at 300,278. Give the worker relevant files and exact failing cases. Verify identifiers before acting on them.
 

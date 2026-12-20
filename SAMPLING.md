@@ -2,7 +2,9 @@
 
 [Choosing a model](GUIDE.md) · [Sampling settings](#sampling-settings) · [Glimmer example](#glimmer-request-example) · [Strata example](#nemochonk-through-strata)
 
-**For a small coding task, start with low reasoning effort.** In our [Python tests](BENCHMARKS.md#python-coding-checks), Glimmer solved both harder problems within 1,792 tokens each. At high effort with [4,096 tokens](BENCHMARKS.md#coding-with-a-larger-output-budget), the Meta version ran out of room on one problem and Unsloth ran out on both.
+**Choose the reasoning setting by how you’ll check the answer.** For a feature that spans several apps, we’d keep Qwen4 thinking at high effort. For a narrow fix you can verify immediately, [Qwen4 direct is worth a try](GUIDE.md#why-we-sometimes-turn-thinking-off). We measured those repairs on Vulkan. We haven’t repeated them on Radiance.
+
+**For Glimmer with a tight output budget, start at low effort.** In our [Python tests](BENCHMARKS.md#python-coding-checks), Glimmer solved both harder problems within 1,792 tokens each. At high effort with [4,096 tokens](BENCHMARKS.md#coding-with-a-larger-output-budget), the Meta version ran out of room on one problem and Unsloth ran out on both.
 
 We changed how the model chose its next token as well as how much it could reason. The comparison tells us which combination worked for these tasks. On the larger [Openbot feature](openbot-eval/README.md#how-the-evaluation-works), we gave each model much more room.
 

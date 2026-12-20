@@ -4,7 +4,7 @@
 
 We gave each agent a fresh copy of two broken Python projects. One allocates invoice credits. The other decides who boards a shuttle. The agent could read files, make edits and run tests.
 
-**Qwen4 with thinking off finished both fixes in 27.63 seconds.** Inkling on Nib at low effort took 30.08 seconds. Both passed all 40 tests. The [full comparison](../BENCHMARKS.md#oh-my-pi-repository-tasks) includes Glimmer, Qwen4 and the other controls.
+**Qwen4 on Vulkan with thinking off finished both fixes in 27.63 seconds.** High effort on the same setup took 58.38 seconds. [Compare the reasoning settings](../GUIDE.md#why-we-sometimes-turn-thinking-off). Inkling on Nib at low effort took 30.08 seconds. Both passed all 40 tests. The [full comparison](../BENCHMARKS.md#oh-my-pi-repository-tasks) includes Glimmer, Qwen4 and the other controls.
 
 ## Why passing every test can still earn 1/2
 
