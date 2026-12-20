@@ -1,57 +1,67 @@
 # Coding on a single Radeon RX 9070 XT
 
-How far can you get with a coding model running on a 16 GB graphics card and 32 GB of RAM? We tried small Python fixes, long log searches and a feature that had to work across a server, desktop, browser and phone.
+We tested coding models on one 16 GB graphics card (Radeon RX 9070 XT) and 32 GB of RAM. The tests cover small Python fixes, long log lookups, and a feature across server, desktop, browser, and phone clients.
 
-[Choose a setup](GUIDE.md) · [Read the Openbot results](openbot-eval/README.md) · [Browse the benchmarks](BENCHMARKS.md)
+Links: [agent TL;DR](TLDR.md), [per-model results](models/README.md), [choosing a setup](GUIDE.md), [Openbot results](openbot-eval/README.md), and [benchmark tables](BENCHMARKS.md).
 
-## What is the Openbot test?
+## What we prefer
 
-[Openbot](https://github.com/openbot-hub/openbot) is an app for working with several AI agents in one place. A family can share a server, with each person chatting to their own agents. If you manage that server, you might need to change someone else’s agent settings without seeing their chat previews or getting their notifications.
+For long autonomous coding and long prompts on this PC, we prefer Qwen4-35B-A3B on Radiance.
 
-That’s the idea behind [“Hide for me”](https://github.com/openbot-hub/openbot/issues/11831#issuecomment-7849948145). At the version we tested, hiding an agent changed the list for everyone. Muting it left the chat in your list.
+Radiance (v2.11.0, on [Codeberg](https://codeberg.org/StillDeadcode/radiance)) is a standalone local inference engine, separate from llama.cpp and Strata. It provides Linux HIP kernels tuned for AMD RDNA4 (`gfx1201`) and Strix Halo GPUs. Instead of reading GGUF files, it loads its own `.rad` container format. Here we run `rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4`, a 43.49 GB file that bundles Qwen4-35B-A3B in IQ4R-V4 quantization with a DFlash2 speculative drafter (draft depth 3). To fit on a 16 GB card, Radiance uses an INT8 KV cache, keeps a 12 GiB pool of experts in host RAM, reads the n-gram table from disk, keeps 32 checkpoint slots, and processes 4,096 tokens per batch.
 
-We turned that feature request into a coding test. We ran Qwen4, Glimmer and Inkling in **five different setups**. Each started from the same copy of Openbot and got one uninterrupted attempt to implement the feature and run tests. Then we checked the patches ourselves.
+On our full [Openbot coding test](openbot-eval/README.md), Qwen4 on Radiance tied Inkling 2 Mini on Nib for the highest score (72.5/100) while finishing in 23m 42s instead of 62m 16s and using 87.55 Wh of GPU energy instead of 296 Wh. On [cold long-context lookups](BENCHMARKS.md#qwen4-on-radiance), it read 400,090 tokens in 67.24 s (compared to 140.97 s on Strata) and found more labels than Strata at both 300K and 400K.
 
-Four patches picked the right people to notify in every server test. **None got the whole feature right.** Even Qwen4 on Radiance, which tied for the highest score, could leave a chat pinned and show the alerts you wanted to silence.
+Two limits matter. First, none of the five Openbot patches passed the full two-person privacy scenario, because desktop and browser alerts can still leak and pinned chats can stay visible. Second, every long Radiance JSON reply included Markdown fences that broke strict JSON parsing. Do not trust exact ID lookups from long prompts without a search tool.
 
-## Which model would we use?
+## What the Openbot test asks
 
-**Keep thinking enabled.** We’d start with Qwen4 on Radiance at high effort for feature work. For shorter tasks, [compare low and high effort](GUIDE.md#choosing-a-reasoning-level) on the kind of work you do.
+[Openbot](https://github.com/openbot-hub/openbot) lets several people share a server and work with AI agents in one place. At the version we tested, hiding an agent changed the list for everyone, and muting it kept the chat in your list.
 
-| If you want to… | We’d start with | What happened here |
+The ["Hide for me" issue](https://github.com/openbot-hub/openbot/issues/11831#issuecomment-7849948145) asks for a personal hide setting. We turned that request into a coding test. Five setups (Qwen4 on Radiance, Qwen4 on Vulkan, Inkling 2 Mini on Nib, local Glimmer 1.5 30B, and hosted Glimmer via Stencil) each started from the same copy of Openbot and got one uninterrupted attempt. Then we reviewed and tested every patch independently.
+
+Four patches picked the right recipients in all 30 simulated phone tests. None got the full end-to-end scenario right.
+
+## Which setup to pick
+
+Keep thinking enabled for feature work. Start with Qwen4 on Radiance at high effort. For shorter tasks, [compare low and high effort](GUIDE.md#choosing-a-reasoning-level) on your own workload.
+
+| If you want to... | Start with | What happened here |
 |---|---|---|
-| Hand off a feature across several apps | [Qwen4 on Radiance, high effort](openbot-eval/README.md#what-broke) | It tied Inkling at 72.5/100 and finished in 23m 42s. Inkling took 62m 16s. |
-| Get a first patch back quickly | [Local Glimmer 1.5 30B](GUIDE.md#how-to-run-a-guided-retry) | It finished first in 16m 12s and scored 64.5/100. The desktop and server disagreed about what was hidden. |
-| Refine a function in chat | [Glimmer, low effort](openbot-eval/DIALOGUE.md) | It passed all three rounds in 13.72 seconds total. |
-| Fix a small bug with tools | [Inkling on Nib, low effort](openbot-eval/REPAIRS.md) | It fixed two repositories in 30.08 seconds and passed all 40 checks. |
+| Hand off a feature across several apps | [Qwen4 on Radiance, high effort](openbot-eval/README.md#what-broke) | Tied Inkling at 72.5/100 and finished in 23m 42s. Inkling took 62m 16s. |
+| Get a first patch back fast | [Local Glimmer 1.5 30B](GUIDE.md#how-to-run-a-guided-retry) | Finished first in 16m 12s and scored 64.5/100. Desktop and server disagreed on what was hidden. |
+| Fix a small bug with tools | [Inkling on Nib, low effort](openbot-eval/REPAIRS.md) | Fixed two repos in 30.08 s and passed all 40 tests. |
+| Revise a function in chat | [Glimmer, low effort](openbot-eval/DIALOGUE.md) | Passed all three rounds in 13.72 s total. |
 
-Radiance and Nib are the programs that run the models. Changing the program can also mean changing how the model is compressed and how it generates text. Four Openbot runs used this PC. The fifth used a hosted model for comparison. We haven’t timed how long a reviewer would need to get each patch ready to merge.
+Radiance and Nib are the engines that run the models. Changing the engine also changes how weights are compressed and how tokens are drafted. Four Openbot runs used this PC, and the fifth used a hosted service for comparison.
 
-## Why throughput can mislead
+## Why tokens per second can mislead
 
-Qwen4 on Radiance wrote **103 tokens per second** across the whole job. Glimmer managed 46 and still finished seven and a half minutes earlier. The difference was how much each generated. Glimmer used 44,578 tokens, including reasoning. Qwen4 used 146,540.
+Qwen4 on Radiance averaged 103 tokens/s over the entire Openbot run. Local Glimmer averaged 45.9 tokens/s and still finished 7m 30s sooner. The reason is output length: Glimmer wrote 44,578 tokens (including reasoning), and Qwen4 wrote 146,540.
 
-Even summarizing a long conversation takes time. Inkling spent nearly 14 minutes on summaries alone. For a coding task, we’d look at [time to a patch and what still needs fixing](GUIDE.md) first.
+Even summarizing a long chat takes time. Inkling spent 13m 51s on three automatic summaries. For coding tasks, look at [time to a patch and what still needs fixing](GUIDE.md) first.
 
-## Can you paste an entire log into the chat?
+## Long logs and exact lookups
 
-We hid three labels in a build log. [Qwen4 on Radiance](BENCHMARKS.md#qwen4-on-radiance) found all three at 300,078 tokens and two at 400,090. It wrapped every long answer in Markdown, so a strict JSON parser rejected all three responses.
+We hid three labels inside a synthetic build log. [Qwen4 on Radiance](BENCHMARKS.md#qwen4-on-radiance) found all three at 300,078 tokens and two at 400,090 tokens, but it wrapped all three long replies in Markdown code fences so strict JSON parsing failed.
 
-For exact IDs, try a lookup tool. In a [separate Glimmer test](BENCHMARKS.md#read-only-lookup-control), the client fetched just the requested rows. Glimmer got every label right, even with nearly half a million tokens in the original log.
+For exact IDs, use a search tool. In a [separate Glimmer test](BENCHMARKS.md#read-only-lookup-control), the client kept the log outside the model and fetched only the requested rows. Glimmer got every label right across logs up to 499,996 tokens.
 
 ## Test system and methods
 
-We used a Radeon RX 9070 XT with 16 GB of video memory, a Ryzen 5 7600X and 32 GB of DDR5-6000 memory (two 16 GB sticks). We ran one GPU workload at a time on Ubuntu 26.04.1 with Mesa RADV 26.2.4 and HIP builds for gfx1201. Some builds included experimental changes.
+Hardware: Radeon RX 9070 XT (16 GB VRAM), Ryzen 5 7600X, 32 GB DDR5-6000 (two 16 GB sticks), Ubuntu 26.04.1, Mesa RADV 26.2.4, and HIP builds for `gfx1201`. We ran one GPU workload at a time. Some builds included experimental patches.
 
-[oh-my-pi 19.8.4](results/omp-release.tsv) gave each agent tools to read, edit and test code in isolation. A separate grader checked the submitted changes. The [Openbot rubric](openbot-eval/RUBRIC.md) explains how a patch can earn points and still fail the user’s task.
+[oh-my-pi 19.8.4](results/omp-release.tsv) gave each agent isolated tools to read, edit, and test code. A separate grader scored the submitted patch. The [Openbot rubric](openbot-eval/RUBRIC.md) explains how a patch can score over 70 and still fail the end-to-end test.
 
-## Explore the measurements
+## Explore the data
 
-- **Set up a model** with the [request examples](SAMPLING.md), [model checksums](results/models.txt) and [engine versions](results/engines.tsv).
-- **Compare workloads** in the [benchmark notebook](BENCHMARKS.md), [small repairs](openbot-eval/REPAIRS.md) and [long tool sessions](BENCHMARKS.md#agent-sessions).
-- **Investigate memory and speed** in the [Strata memory tests](STRATA-NEMO.md) and [Inkling and Mistral experiments](openbot-eval/SPEED.md#maya-s-on-hip).
-- **Check the numbers** in the [126 benchmark records](results/overview.csv), [Openbot runs](openbot-eval/runs.csv) and [requests by prompt size](openbot-eval/depth.csv).
+- Quick copy-paste summary for agents: [TLDR.md](TLDR.md).
+- Results grouped by model, quantization, and engine: [models/](models/README.md).
+- Request examples and checksums: [SAMPLING.md](SAMPLING.md), [results/models.txt](results/models.txt), and [results/engines.tsv](results/engines.tsv).
+- Full tables: [BENCHMARKS.md](BENCHMARKS.md), [small repairs](openbot-eval/REPAIRS.md), and [long tool sessions](BENCHMARKS.md#agent-sessions).
+- Memory and speed experiments: [STRATA-NEMO.md](STRATA-NEMO.md) and [openbot-eval/SPEED.md](openbot-eval/SPEED.md#maya-s-on-hip).
+- Raw CSV files: [126 benchmark records](results/overview.csv), [Openbot runs](openbot-eval/runs.csv), and [requests by prompt size](openbot-eval/depth.csv).
 
-Run `python3 verify.py` with Python 3.10 or newer to check the tables and local links. It uses only the standard library.
+Run `python3 verify.py` with Python 3.10 or newer to check tables, scores, and local links using the standard library only.
 
-These results cover December 2026. The public files include measurements and settings. Repeating the runs requires a separate inference setup. We keep raw conversations, generated patches, credentials, host configuration and internal launchers private.
+These results cover December 2026. The public repository holds reviewed measurements and settings only. Raw conversations, generated patches, credentials, host configuration, and internal launchers stay private.

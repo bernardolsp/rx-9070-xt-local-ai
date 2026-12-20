@@ -2,6 +2,10 @@
 *
 !/.gitignore
 !/README.md
+!/TLDR.md
+!/models/
+!/models/**/
+!/models/**/*.md
 !/GUIDE.md
 !/BENCHMARKS.md
 !/SAMPLING.md

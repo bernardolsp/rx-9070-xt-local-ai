@@ -1,6 +1,6 @@
 # What we measured on the RX 9070 XT
 
-[Overview](README.md) · [Practical guide](GUIDE.md) · [Openbot feature](openbot-eval/README.md) · [Download the data](results/overview.csv)
+Links: [overview](README.md), [agent TL;DR](TLDR.md), [per-model results](models/README.md), [practical guide](GUIDE.md), [Openbot feature](openbot-eval/README.md), and [download the data](results/overview.csv).
 
 Start with the task closest to yours. Each section explains what we counted and what could go wrong. Expand the longer tables to see individual runs.
 
@@ -233,7 +233,9 @@ We checked each download below against its SHA-256 digest. The table shows the f
 
 ### Qwen4 on Radiance
 
-At 400,090 input tokens, Radiance reached the first token in **67.24 s** and found two of three labels. Strata needed about 141 s and returned an empty list twice. Use a search tool to verify exact identifiers.
+Radiance (v2.11.0) is a standalone Linux HIP engine for AMD RDNA4 (`gfx1201`) and Strix Halo GPUs that loads `.rad` containers with bundled DFlash2 drafting and tiered experts across VRAM, RAM, and disk. It is our preferred setup for Qwen4-35B-A3B long prompts and autonomous coding.
+
+At 400,090 input tokens, Radiance reached the first token in 67.24 s and found two of three labels. Strata needed about 141 s and returned an empty list twice. Use a search tool to make sure that exact identifiers are right.
 
 | Input tokens | Capacity | Radiance prefill t/s | Radiance first token | Strata first token | Radiance labels | Strata labels |
 |---:|---:|---:|---:|---:|---:|---:|

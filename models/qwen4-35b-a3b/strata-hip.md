@@ -1,0 +1,15 @@
+# Qwen4-35B-A3B: Strata HIP
+
+We tested Niko1221 Strata v0.2.35 (engine 0.1.85) on Linux HIP (`gfx1201`) with GSQ-RCO IQ3_XXS weights, INT8 KV cache, and two-token speculation.
+
+## Long-context results
+
+| Input tokens | Capacity | Prefill chunk | First token | Prompt t/s | Decode t/s | Exact labels |
+|---:|---:|---:|---:|---:|---:|---:|
+| 36,863 | 65,536 | 7,168 | 11.45 s | 3,325.27 | 105.18 | pass |
+| 36,863 | 65,536 | 4,096 | — | 2,805.28 | 74.95 | fail |
+| 36,863 (KV streamed) | 65,536 | 1,024 | — | 1,434.89 | 76.92 | fail |
+| 300,078 | 307,200 | 7,168 | 105.53 s | — | — | 0/3 |
+| 400,090 | 458,752 | 7,168 | 140.97 s | — | — | 0/3 |
+
+At 300K and 400K, [Radiance](radiance-iq4r-v4.md) was more than twice as fast to first token and returned real labels instead of empty arrays.

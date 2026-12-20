@@ -1,12 +1,14 @@
 # Can a coding agent implement “Hide for me” in Openbot?
 
-[Overview](../README.md) · [What broke](#what-broke) · [Scores](#review-scores) · [Timings](#speed-and-energy) · [Test setup](#trial-design)
+Links: [overview](../README.md), [agent TL;DR](../TLDR.md), [per-model results](../models/README.md), [what broke](#what-broke), [scores](#review-scores), [timings](#speed-and-energy), and [test setup](#trial-design).
 
 ## About Openbot
 
 [Openbot](https://github.com/openbot-hub/openbot) lets you work with AI agents like Codex and Claude Code from one workspace. People can share a server, chat with different agents and respond when an agent asks a question or needs approval.
 
-In the [version we tested](https://github.com/openbot-hub/openbot/tree/001533df7143796aa98a4bb5d4d674e7763c57b9), the existing **Hide agent** action affected everyone on the server. Muting an agent still left its chat in the list. A [feature request](https://github.com/openbot-hub/openbot/issues/11831) proposed giving each person a separate choice.
+In the [version we tested](https://github.com/openbot-hub/openbot/tree/001533df7143796aa98a4bb5d4d674e7763c57b9), the existing Hide agent action affected everyone on the server, and muting an agent left its chat in the list. A [feature request](https://github.com/openbot-hub/openbot/issues/11831) proposed giving each person a separate choice.
+
+For this evaluation, we prefer Qwen4-35B-A3B on Radiance. Radiance (v2.11.0, on [Codeberg](https://codeberg.org/StillDeadcode/radiance)) is a standalone Linux HIP engine for AMD RDNA4 (`gfx1201`) and Strix Halo GPUs that loads `.rad` containers with bundled DFlash2 drafting and tiered experts across VRAM, RAM, and disk.
 
 ## What did we ask the coding agents to do?
 
@@ -24,11 +26,11 @@ A sidebar filter could hide Amber on one screen. To finish the job, the code als
 
 This is our own test of one proposed feature. The scores describe the submitted patches. They say little about how a model would handle a different project.
 
-**All five patches failed the two-person test.** Four picked the right recipients in every server test. A desktop or browser could still make its own decision to show an alert.
+All five patches failed the two-person test. Four picked the right recipients in every server test, but a desktop or browser could still decide to show an alert.
 
 ## What broke
 
-**Qwen4 on Radiance and Inkling tied at 72.5/100.** Qwen4 finished in 23m 42s, Inkling in 62m 16s. Both kept the owner’s settings in sync and passed all 30 simulated phone delivery checks.
+Qwen4 on Radiance and Inkling tied at 72.5/100. Qwen4 finished in 23m 42s (87.55 Wh), while Inkling took 62m 16s (296 Wh). Both kept the owner settings in sync and passed all 30 simulated phone delivery tests.
 
 | Setup | What worked | What a user could still notice |
 |---|---|---|
@@ -66,7 +68,7 @@ These checks used simulated devices. We didn’t deliver alerts to physical phon
 
 ## Speed and energy
 
-**Radiance generated text fastest over the whole session. Glimmer finished first.** Glimmer produced less than a third as many tokens as Qwen4 on Radiance.
+Radiance generated text fastest over the whole session. Glimmer finished first because it wrote less than a third as many tokens as Qwen4 on Radiance.
 
 | Submission | Review | Time | Decode t/s | Wall t/s | Output | GPU Wh | Closed phone | Owner desktop round trip |
 |---|---:|---:|---:|---:|---:|---:|---:|---|

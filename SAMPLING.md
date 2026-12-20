@@ -2,7 +2,7 @@
 
 [Choosing a model](GUIDE.md) · [Sampling settings](#sampling-settings) · [Glimmer example](#glimmer-request-example) · [Strata example](#nemochonk-through-strata)
 
-**Keep thinking enabled for coding.** Start Qwen4 at high effort. For short tasks, [compare low and high effort](GUIDE.md#choosing-a-reasoning-level) using elapsed time and test results. Low effort finished sooner on Inkling, while high effort finished sooner on Qwen4 with Vulkan.
+Keep thinking enabled for coding. Start Qwen4-35B-A3B on Radiance (or Vulkan) at high effort. Radiance (v2.11.0, on [Codeberg](https://codeberg.org/StillDeadcode/radiance)) is a standalone Linux HIP engine for AMD RDNA4 (`gfx1201`) GPUs that runs `.rad` containers with bundled DFlash2 drafting and INT8 KV cache. For short tasks, [compare low and high effort](GUIDE.md#choosing-a-reasoning-level) using elapsed time and test results. Low effort finished sooner on Inkling, while high effort finished sooner on Qwen4 on Vulkan.
 
 **For Glimmer with a tight output budget, start at low effort.** In our [Python tests](BENCHMARKS.md#python-coding-checks), Glimmer solved both harder problems within 1,792 tokens each. At high effort with [4,096 tokens](BENCHMARKS.md#coding-with-a-larger-output-budget), the Meta version ran out of room on one problem and Unsloth ran out on both.
 

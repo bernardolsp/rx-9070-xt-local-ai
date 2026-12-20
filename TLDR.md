@@ -1,0 +1,74 @@
+# Agent TL;DR
+
+Hardware: Ryzen 5 7600X, 32 GB DDR5-6000 (two 16 GB sticks), Radeon RX 9070 XT 16 GB (`gfx1201`), Ubuntu 26.04.1.
+Goal: fast, reliable local coding agents on a single 16 GB GPU. One model runs at a time.
+
+## Preferred setup
+
+```yaml
+recommended_model: Qwen4-35B-A3B
+recommended_engine: Radiance 2.11.0 (Linux HIP, RDNA4 gfx1201)
+weights: rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4 (qwen4-35b-a3b-iq4r-v4-df2.rad, 43.49 GB)
+draft: bundled DFlash2 (depth 3, 51.03% accepted on Openbot)
+memory: INT8 KV, expert_tiered, 12 GiB host pool, disk n-grams, 32 checkpoints, batch 4096, 256 MiB headroom
+openbot_score: 72.5/100 (tied #1)
+openbot_wall_tps: 103.0
+openbot_decode_tps: 157.8
+openbot_time: 23m 42s
+openbot_gpu_wh: 87.55
+openbot_closed_phone: 30/30
+openbot_owner_desktop_roundtrip: pass
+openbot_key_scenario: fail (pinned chat visible, previews leak, desktop/browser alerts leak)
+cold_lookup_400k_ttft_s: 67.24 (vs Strata 140.97)
+cold_lookup_labels: "250K: 2/3, 300K: 3/3, 400K: 2/3 (all wrapped JSON in Markdown fences)"
+```
+
+## Full Openbot benchmark (one run per setup, base `001533df`)
+
+| Model | Quant | Engine | Score | Wall t/s | Decode t/s | Time | Output tokens | GPU Wh | Closed phone | Owner desktop | Management API |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|
+| Qwen4-35B-A3B | IQ4R-V4 + DFlash2 | Radiance 2.11.0 HIP | 72.5 | 103.0 | 157.8 | 23m 42s | 146,540 | 87.55 | 30/30 | pass | pass |
+| Inkling 2 Mini | GSQ IQ3_S + DFlash2 | Nib HIP | 72.5 | 73.1 | 91.6 | 62m 16s | 273,009 | 296.34 | 30/30 | pass | pass |
+| Qwen4-35B-A3B | GSQ-RCO IQ3_XXS | llama.cpp Vulkan | 70.0 | 81.0 | 100.8 | 46m 10s | 224,482 | 172.00 | 24/30 | fresh read only | pass |
+| Muse Glimmer 1.5 30B | UD-Q3_K_XL + adaptive DF2 | llama.cpp Vulkan (local) | 64.5 | 45.9 | 76.9 | 16m 12s | 44,578 | 67.36 | 30/30 | diverged | pass |
+| Muse Glimmer 1.5 30B | undisclosed (hosted) | Stencil | 61.0 | 40.8 | — | 27m 40s | 67,654 | — | 30/30 | pass | fail (404) |
+
+All five completed submissions failed the full end-to-end personal-hiding scenario.
+
+## Short repo repairs (two isolated Python repos, 34 hidden + 6 visible tests)
+
+| Run | Profile / Engine | Cap | Effort | Pass | Agent t/s | Decode t/s | Seconds | Output tokens | GPU Wh |
+|---|---|---:|---|---:|---:|---:|---:|---:|---:|
+| `nib-low-1` | Inkling 2 Mini (Nib HIP, DF2) | 307,200 | low | 2/2 | 114.8 | 136.5 | 30.08 | 3,453 | 2.35 |
+| `code-long-r1` | Glimmer 1.5 30B (Vulkan, adaptive DF2) | 65,536 | low | 2/2 | 58.4 | 84.8 | 36.17 | 2,113 | 2.59 |
+| `qwen-high-r1` | Qwen4-35B-A3B (Vulkan, MTP2) | 65,536 | high | 2/2 | 125.8 | 145.7 | 58.38 | 7,344 | 3.46 |
+| `nib-high-1` | Inkling 2 Mini (Nib HIP, DF2) | 307,200 | high | 2/2 | 122.9 | 136.1 | 67.13 | 8,250 | 5.38 |
+| `qwen-code-r1` | Qwen4-35B-A3B (Vulkan, MTP2) | 65,536 | low | 2/2 | 138.7 | 157.5 | 72.44 | 10,046 | 4.42 |
+| `maya-stage65-r2` | NemoChonk 95B (Maya-S HIP) | 65,536 | high | 2/2 | 46.1 | 51.7 | 120.66 | 5,565 | 5.84 |
+| `nemo-low-1` | NemoChonk 95B (Strata Compact) | 65,536 | low | 2/2 | 30.6 | 45.0 | 134.28 | 4,107 | 6.30 |
+| `inkling-high-r1` | Inkling 2 Mini (ROCm) | 65,536 | high | 2/2 | 56.6 | 62.0 | 141.12 | 7,987 | 9.33 |
+| `nemo-high-2` | NemoChonk 95B (Strata Compact) | 65,536 | high | 2/2 | 39.8 | 46.7 | 183.16 | 7,292 | 9.69 |
+| `cascade-1` | Cascade 3 30B (Vulkan) | 65,536 | thinking | 1/2 (14-call cap) | 71.7 | 83.9 | 372.22 | 26,674 | 9.32 |
+| `nemo-long-high-1` | NemoChonk 95B (Strata Compact) | 307,200 | high | 2/2 | 30.6 | 33.4 | 420.17 | 12,870 | 15.69 |
+
+Earlier thinking-disabled controls (excluded from coding recommendations): `qwen-direct-r1` finished in 27.63 s (2,598 tokens, 1.02 Wh) and `nib-none-1` finished in 35.34 s (4,135 tokens, 2.75 Wh).
+
+## Cold long-context lookup (Qwen4-35B-A3B, exact JSON labels)
+
+| Input tokens | Cap | Radiance TTFT | Radiance prompt t/s | Radiance labels | Strata TTFT | Strata labels |
+|---:|---:|---:|---:|---:|---:|---:|
+| 36,864 | 65,536 | 4.16 s | 8,874 | 1/1 | 11.45 s | 1/1 |
+| 250,094 | 262,144 | 34.26 s | 7,305 | 2/3 | — | — |
+| 300,078 | 307,200 | 43.51 s | 6,902 | 3/3 | 105.53 s | 0/3 |
+| 400,090 | 458,752 | 67.24 s | 5,952 | 2/3 | 140.97 s | 0/3 |
+
+Keep exact ID lookups backed by a search tool. Every long Radiance reply wrapped JSON in Markdown fences.
+
+## Per-model folders
+
+- [models/README.md](models/README.md)
+- [models/qwen4-35b-a3b/README.md](models/qwen4-35b-a3b/README.md)
+- [models/inkling-2-mini/README.md](models/inkling-2-mini/README.md)
+- [models/muse-glimmer-1.5-30b/README.md](models/muse-glimmer-1.5-30b/README.md)
+- [models/nemochonk-nano-95b/README.md](models/nemochonk-nano-95b/README.md)
+- [models/nemotron-cascade-3-30b/README.md](models/nemotron-cascade-3-30b/README.md)

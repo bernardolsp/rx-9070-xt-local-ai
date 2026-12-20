@@ -1,10 +1,12 @@
 # Choosing a local coding agent
 
-[Results](README.md) · [Full Openbot evaluation](openbot-eval/README.md) · [Sampling settings](SAMPLING.md)
+Links: [results](README.md), [agent TL;DR](TLDR.md), [per-model results](models/README.md), [Openbot evaluation](openbot-eval/README.md), and [sampling configuration](SAMPLING.md).
 
-**Keep thinking enabled. We’d start with Qwen4 on Radiance at high effort.** In [Openbot](openbot-eval/README.md#about-openbot), hiding a chat for one person meant tracing a preference from a phone to the server, desktop and browser. Qwen4 tied for the best review score and finished in 23m 42s. Its patch still let some unwanted alerts through.
+Keep thinking enabled. Start with Qwen4-35B-A3B on Radiance at high effort. Radiance (v2.11.0, on [Codeberg](https://codeberg.org/StillDeadcode/radiance)) is a standalone local inference engine with Linux HIP kernels for AMD RDNA4 (`gfx1201`) and Strix Halo GPUs. Unlike llama.cpp, which loads GGUF files, Radiance loads its own `.rad` model container (`rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4`, with bundled DFlash2 draft depth 3), uses an INT8 KV cache, keeps a 12 GiB pool of experts in RAM, and reads the n-gram table from disk.
 
-[Choose a reasoning level](#choosing-a-reasoning-level) · [When to choose another model](#when-to-choose-another-model) · [Compare first attempts](#first-attempts) · [Try a guided retry](#how-to-run-a-guided-retry) · [Exact settings](#what-we-tuned)
+In [Openbot](openbot-eval/README.md#about-openbot), hiding a chat for one person meant tracing a preference from a phone to the server, desktop, and browser. Qwen4 on Radiance tied for the top review score (72.5/100) and finished in 23m 42s (87.55 Wh), though its patch still let some unwanted alerts through.
+
+Sections: [choose a reasoning level](#choosing-a-reasoning-level), [when to choose another model](#when-to-choose-another-model), [compare first attempts](#first-attempts), [try a guided retry](#how-to-run-a-guided-retry), and [exact configuration](#what-we-tuned).
 
 ## Choosing a reasoning level
 
@@ -21,7 +23,7 @@ Qwen4 went the other way on those same repairs. The low-effort run generated 7,3
 
 Effort doesn’t set a hard limit on reply length. We also changed [sampling settings](#qwen4-settings-and-long-context) between runs and made one attempt per setup. Compare elapsed time and test results for the work you actually do.
 
-**Which Qwen4 results apply to Radiance?** We used Radiance at high effort for [Openbot](openbot-eval/README.md#trial-design). The small repairs, chat exercise and four Python functions used llama.cpp on Vulkan. We haven’t repeated them on Radiance or compared reasoning levels on Openbot.
+We used Radiance at high effort for [Openbot](openbot-eval/README.md#trial-design) and at temperature zero with thinking off for [cold long-context lookups](BENCHMARKS.md#qwen4-on-radiance). The small repairs, chat exercise, and four Python functions ran on llama.cpp Vulkan. We have not repeated those smaller tests on Radiance or compared reasoning levels on Openbot.
 
 ## When to choose another model
 
