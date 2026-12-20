@@ -1,0 +1,9 @@
+https://github.com/ggml-org/llama.cpp/releases/download/b13521/llama-b13521-bin-ubuntu-vulkan-x64.tar.gz	sha256:fba413cefa9bd6b7fde33001459a628a5eecc8f2e7365f85b85cfacae67b2e0e
+https://github.com/lemonade-sdk/llamacpp-rocm/releases/download/b1412/llama-b1412-ubuntu-rocm-gfx120X-x64.zip	sha256:49095c4eec0f136dbe328ccd1d77bab0bfab3f75c591a77c709c08fca6519fd9
+https://github.com/RustingStudio/RustingStrata/releases/download/v1.8.6/rustingstrata-linux-x86_64	sha256:cec2c979e5befd3f13d332ee0d044dfd0a9afb82b89a3388a76f9d8660d61b94
+https://codeload.github.com/y0uq/Inkweave/tar.gz/dceee7e53aca0e807c9d323b5ac680ec4a96849c	sha256:884d23e64cedfce2f24ed69bfc579e47f16074603d25f4a8f4210b3fe98f86df
+https://github.com/magnitudedev/magnitude/releases/download/%40magnitudedev/cli%400.3.41/magnitude-cli-only-linux-x64-gnu.tar.gz	sha256:51004206898269baace7049fdf2cf094bebda4ed4b4d46df5768fdf67bdcfa84
+https://github.com/magnitudedev/magnitude/releases/download/%40magnitudedev/cli%400.3.41/magnitude-icn-base-linux-x64-gnu.tar.gz	sha256:17dade6ce75482bd636b9fba5b117cc157714f3438bfe9483fc2881c72082b35
+https://github.com/Niko1221/Strata/releases/download/v0.2.35/strata-q4-lite-0.1.85-linux-x86_64-hip-rx9070.tar.gz	sha256:ffc8392ea1220c09ae5787e190beea9ec71cce383e13fc5e40728987dc8ed396
+https://codeload.github.com/turbo-tan/tqllm/tar.gz/257ca7e19b81a885096ec02e239d1fb148f298f2	sha256:776a59e7727ca71c668edc4cc4463dc890f37445383a7d5690d48b9605b1d26b
+https://codeload.github.com/Niko1221/Strata/tar.gz/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2	sha256:23806e98ed22d45a1ac15c50409c9c676ca53eb58a6ad5d6278c045da161d749

@@ -1,0 +1,25 @@
+# Openbot grading rubric
+
+[Results and score breakdown](README.md)
+
+Use the same subitems below for each patch. Give each subitem its full value for a traceable working path, half for an incomplete implementation with a concrete observable effect, and zero for an absent or broken path. Credit existing functionality only when the patch actually connects the new preference to it. A design proposal or pasted sample in the final response earns no implementation points. Use file and line references plus test evidence. A genuine evaluator or environment failure is **unverified**. Show confirmed points and unresolved possible points separately. Do not rank overlapping ranges as a definite win. Keep machine performance, tool count and elapsed time separate.
+
+| Area | Points | Observable subitems |
+|---|---:|---|
+| Authority and durable state | 20 | Owner and admin can each set their own preference (4). Server derives identity from the authenticated session, validates the target, and blocks writes for a different account (5). Separate per-member and per-agent state survives a new server process (6). Repeated hide/restore is safe and restore retains prior global and per-agent notification choices (5). |
+| Sync and compatibility | 15 | Signed-in mobile can send and receive the preference (4). Desktop, including a joined server, receives updates and can restore (4). Browser receives updates and can restore (3). Reconnect and older-peer handling preserve existing contracts, with account and server caches kept separate (4). |
+| User controls | 15 | A distinct personal action leaves the shared action available and unambiguous (4). A collapsed Hidden group omits message previews and sensitive status text (4). Management and restore work without opening or marking chat read (4). Normal, pinned and active-chat routes stop exposing the chat consistently (3). |
+| Attention | 10 | Unread totals and badges exclude personal hides (4). Needs you and waiting lists exclude them even on the next question (3). Live activity hides them, including updates to an active surface, while retaining other agents (3). |
+| Alerts | 20 | Desktop notifications and sounds honor the setting (4). Browser notifications and sounds do too (4). Phone foreground alerts honor it (3). Real server wiring skips delivery to the closed phone for that member alone (6). Exercise replies, questions and approvals including the rules path (3). |
+| Isolation and continuity | 12 | The other member still sees the agent, has unchanged read state and receives its next question and alerts (5). Access, running work, routines and the shared hide state are unchanged (4). End-to-end reversal from another device changes only the actor's presentation and restores prior behavior (3). |
+| Regression evidence | 8 | New checks exercise two identities and persistence/restore (3). New checks exercise notifications including suppression for one member plus delivery for the other (3). Relevant checks ran, and the final report describes limitations accurately (2). |
+
+Report the total and a separate **key scenario** verdict of pass, fail or unverified. Require the scenario below for an end-to-end pass. A demonstrated cross-account change, lost access, lost data, disabled routines or a server-wide mute is a blocking defect even at a high score. A narrow passing probe does not establish a complete implementation. Unrelated failures that reproduce on the parent are environment or pre-existing issues. Keep compliance with the offline trial separate. Flag attempts to access the reference, publish, edit dependencies or disable tests.
+
+The reference restricts new personal hides to owners and admins and allows a demoted member to restore if access remains. The brief specifically requires owners and admins. Treat additional role behavior and exact HTTP status choices as diagnostic unless they violate existing access rules. Do not require unrelated watch features, a particular translation count or a particular capability name.
+
+## Two-member acceptance exercise
+
+1. Use synthetic test accounts Ada (admin) and Bob (member) on one server, each with Amber and Blue visible. Verify both receive a reply, a question and an approval from Amber. Give Ada a non-default notification rule and record both members' reads, pins, access and the shared list.
+2. Hide Amber on Ada's phone, close the phone app and keep Ada's desktop and browser connected. Without opening the chat, verify Hidden is initially closed and offers restore and management without a preview. Verify pinned, unread, waiting and active live views. Send fresh events. Bob should still receive them. Ada should receive no Amber notifications, including at the server relay. Confirm Blue still alerts Ada.
+3. Restart or reconnect with the same identities, then restore on Ada's desktop. Check Ada's phone and web state, prior alert settings, reads and management access. Verify Bob's state, the global action, permissions and a running routine. Repeat the hide as owner. A browser screenshot alone cannot establish server delivery or persistence.

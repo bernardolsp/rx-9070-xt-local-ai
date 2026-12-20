@@ -1,0 +1,5 @@
+run,agent_s,requests,peak_prompt,generated,uncached_input,prompt_s,decode_s,decode_ts,wall_output_ts,tools,tool_errors,first_edit_call_s,compactions,compaction_tokens,compaction_s,gpu_Wh,peak_vram,score,scenario
+inkling-2,3735.642,1273,230422,273009,1303324,531.2,2981.6,91.6,73.1,1270,14,322.4,3,39746,831.01,296.34,14860.0,72.5,fail
+qwen-long,2769.809,417,231031,224482,336524,307.7,2226.5,100.8,81.0,499,8,222.44,2,13241,142.53,172.0,16097.0,70,fail
+glimmer-long,972.054,257,167109,44578,123179,218.1,579.4,76.9,45.9,293,5,174.07,0,0,0,67.36,16232.0,64.5,fail
+stencil-long,1659.963,302,229942,67654,4158825,,,,40.8,365,4,5.06,1,5699,62.79,,,61,fail

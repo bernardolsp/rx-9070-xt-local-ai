@@ -1,0 +1,21 @@
+# Keep the findings repository limited to reviewed files.
+*
+!/.gitignore
+!/README.md
+!/BENCHMARKS.md
+!/SAMPLING.md
+!/STRATA-NEMO.md
+!/verify.py
+!/results/
+!/results/overview.csv
+!/results/models.txt
+!/results/engines.tsv
+!/results/omp-release.tsv
+!/openbot-eval/
+!/openbot-eval/README.md
+!/openbot-eval/DIALOGUE.md
+!/openbot-eval/REPAIRS.md
+!/openbot-eval/RUBRIC.md
+!/openbot-eval/SPEED.md
+!/openbot-eval/depth.csv
+!/openbot-eval/runs.csv

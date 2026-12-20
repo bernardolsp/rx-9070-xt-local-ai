@@ -1,0 +1,87 @@
+"""Check the published snapshot offline with the Python standard library."""
+import csv
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+
+
+def check(condition, context):
+    if not condition:
+        raise ValueError(context)
+
+
+def records(path):
+    with (ROOT / path).open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    check(all(None not in row and None not in row.values() for row in rows), path)
+    return rows
+
+
+def table(path, heading):
+    body = (ROOT / path).read_text(encoding="utf-8").split(heading, 1)[1]
+    lines = body.split("\n\n", 1)[0].splitlines()[2:]
+    return [[cell.strip() for cell in row.strip("|").split("|")] for row in lines]
+
+
+def check_links():
+    for doc in ROOT.rglob("*.md"):
+        text = doc.read_text(encoding="utf-8")
+        width = None
+        for line in text.splitlines():
+            if line.startswith("|"):
+                check(width in (None, line.count("|")), (doc, line))
+                width = line.count("|")
+            else:
+                width = None
+        for dest in re.findall(r"\]\(([^)]+)\)", text):
+            if dest.startswith("https://"):
+                continue
+            name, _, anchor = dest.partition("#")
+            file = (doc.parent / name).resolve() if name else doc
+            check(file.is_relative_to(ROOT) and file.is_file(), (doc, dest))
+            if anchor:
+                headings = re.findall(r"^#+ (.+)$", file.read_text(encoding="utf-8"), re.M)
+                check(anchor in [h.lower().replace(" ", "-") for h in headings], (doc, dest))
+
+
+def check_repairs():
+    data = records("results/overview.csv")
+    check(len(data) == len({r["tag"] for r in data}) == 126, "overview tags")
+    tasks = {r["tag"]: r for r in data if r["mode"] == "repository"}
+    pairs = table("BENCHMARKS.md", "| Run | Profile | Capacity")
+    check(len(tasks) == 40 and len({row[0] for row in pairs}) == 20, "repair pairs")
+    for row in pairs:
+        pair = [tasks[f"omp-{row[0]}-{name}"] for name in ("credit", "shuttle")]
+        check(sum(int(r["generated_tokens"]) for r in pair) == int(row[6]), row[0])
+        check(abs(sum(float(r["seconds"]) for r in pair) - float(row[10])) < 0.006, row[0])
+        for r in pair:
+            check(r["correct"] == r["cases"] and r["visible"] == "3", r["tag"])
+        check(sum(r["process_ok"] == "True" for r in pair) == int(row[4][0]), row[0])
+
+
+def check_openbot():
+    runs = records("openbot-eval/runs.csv")
+    depth = records("openbot-eval/depth.csv")
+    scores = table("openbot-eval/README.md", "| Area | Maximum")
+    check(len(runs) == 4 and len(scores) == 8, "Openbot run or category count")
+    check(sum(int(row[1]) for row in scores[:-1]) == 100, "rubric")
+    for index, run in enumerate(runs, 2):
+        name = run["run"]
+        total = sum(float(row[index]) for row in scores[:-1])
+        check(total == float(run["score"]) == float(scores[-1][index].strip("*")), name)
+        rate = int(run["generated"]) / float(run["agent_s"])
+        check(abs(rate - float(run["wall_output_ts"])) < 0.05, name)
+        if name == "stencil-long":
+            continue
+        buckets = [r for r in depth if r["run"] == name]
+        for field, key in (("requests", "requests"), ("output", "generated"),
+                           ("new_input", "uncached_input")):
+            check(sum(int(row[field]) for row in buckets) == int(run[key]), (name, field))
+
+
+if __name__ == "__main__":
+    check_links()
+    check_repairs()
+    check_openbot()
+    print("Checked local links, 126 records, 20 repair pairs and 4 Openbot scores.")
