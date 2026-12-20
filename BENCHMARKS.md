@@ -1,16 +1,42 @@
-# RX 9070 XT benchmark tables
+# What we measured on the RX 9070 XT
 
-[Overview CSV](results/overview.csv) · [Openbot trial](openbot-eval/README.md) · [Test system and scope](README.md)
+[Overview](README.md) · [Practical guide](GUIDE.md) · [Openbot feature](openbot-eval/README.md) · [Download the data](results/overview.csv)
 
-The 126 overview records cover several workloads. Supplemental tables also include engine-specific measurements. Run names identify configurations within the experiment. The same name can appear in several tables. Empty cells indicate measurements that were unavailable or inapplicable.
+Start with the task closest to yours. Each section explains what we counted and what could go wrong. Expand the longer tables to see individual runs.
 
-[Repository repairs](#oh-my-pi-repository-tasks) · [Function tests](#python-coding-checks) · [Weights](#weights) · [Long context](#agent-sessions) · [Fixed workloads](#fixed-workloads) · [Draft acceptance](#draft-acceptance) · [Server decode](#server-decode) · [Failures](#unsuccessful-configurations)
+| Question | Where to look |
+|---|---|
+| How long did two bug fixes take? | [Repository repairs](#oh-my-pi-repository-tasks) and [Strata memory use](#strata-repository-timing-and-memory) |
+| Did the code pass its tests? | [Four Python functions](#python-coding-checks) and [larger output budgets](#coding-with-a-larger-output-budget) |
+| Can the model find an exact value in a long log? | [Radiance](#qwen4-on-radiance), [tool calls](#agent-sessions) and [a lookup tool](#read-only-lookup-control) |
+| How fast is the engine? | [Fixed workloads](#fixed-workloads), [server generation](#server-decode) and [streaming chat](#streaming-chat) |
+| Did predicting several tokens at once help? | [Draft acceptance](#draft-acceptance) and [DFlash with a long prompt](#long-prefix-dflash-comparison) |
+| How much energy did it use? | [Coding runs](#coding-power-and-memory) and [CPU and GPU power](#host-power) |
+| Which files and builds did we use? | [Weights](#weights), [Glimmer quality](#glimmer-quant-quality) and [failed setups](#unsuccessful-configurations) |
+
+## How to read the tables
+
+The **Seconds** column tells you how long you waited. The rate in **tokens per second (t/s)** tells you how fast the model processed pieces of text. A faster model can take longer if it writes more.
+
+- **Prefill (PP)** means reading new input. **Decode (TG)** means generating output, including reasoning.
+- **Agent t/s** divides the output by the whole job time, including tools. **Decode t/s** counts only generation time.
+- **Capacity** is the space available for the conversation. **Reused** counts tokens the engine already processed and kept in its cache.
+- **GPU Wh** measures energy used by the graphics card. **W** measures power at a given moment or averaged over an interval.
+
+The [overview CSV](results/overview.csv) has 126 records. Some engine experiments have extra measurements here. Run names connect related rows across tables. A blank or dash means the measurement was unavailable or didn’t apply.
+
+## Coding tasks
 
 ### oh-my-pi repository tasks
 
-[Test setup](README.md#test-system-and-methods) · [Release digest](results/omp-release.tsv). Each run starts from the broken code in a fresh checkout. Credit started at 7/18 and shuttle at 4/16. Scope checks that the target file changed, other original files stayed intact and no extra top-level files were left. Test run records whether the agent invoked unittest through the bash tool. Visible scores the same examples separately on the submitted source. Tool errors can include the expected failing baseline. Hidden cases grade the final target independently. Requests counts model calls. Peak input includes prompt cache hits. Output counts completion tokens, including reasoning. Seconds cover the entire agent process, excluding model load and hidden grading. GPU Wh integrates sampled board power for the sandbox run.
+**Qwen4 with thinking off finished both fixes in 27.63 s.** Inkling on Nib at low effort followed at 30.08 s. Both passed all 40 tests. See [why Cascade got credit for just one fix](openbot-eval/REPAIRS.md).
 
-The paired summary credits a repair only if it passes every visible and hidden case, changes only the requested source, invokes the tests and ends without an agent error. Longest call is the largest completion in tokens. Decode t/s divides predicted tokens by cumulative decode time. Agent t/s includes reading prompts, tool work and model calls. The capacity column shows the configured context window. Times exclude loading.
+Each agent started with fresh copies of two broken projects. The invoice code already passed 7 of 18 hidden tests. The shuttle code passed 4 of 16. We counted a repair only if the agent changed the requested source, stayed in scope, ran the tests, passed every visible and hidden case and exited cleanly.
+
+**Seconds** covers both agent sessions, excluding model loading and hidden grading. **Longest call** is the largest single reply in tokens. [Test setup](README.md#test-system-and-methods) · [oh-my-pi version](results/omp-release.tsv)
+
+<details>
+<summary>Compare all 20 setups on both fixes</summary>
 
 | Run | Profile | Capacity | Effort / temp | Repairs | Tools | Output | Longest call | Decode t/s | Agent t/s | Seconds | GPU Wh |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -34,6 +60,13 @@ The paired summary credits a repair only if it passes every visible and hidden c
 | nemo-high-1 | nemo | 65536 | high / T=1.0 (control) | 2/2 | 13 | 8096 | 3042 | 44.8 | 37.6 | 215.54 | 10.11 |
 | nemo-long-high-1 | nemo-long | 307200 | high / T=1.0 | 2/2 | 15 | 12870 | 3916 | 33.4 | 30.6 | 420.17 | 15.69 |
 | cascade-1 | cascade | 65536 | thinking / T=1 | 1/2 | 28 | 26674 | 9443 | 83.9 | 71.7 | 372.22 | 9.32 |
+
+</details>
+
+<details>
+<summary>Inspect the 40 individual repairs and their test results</summary>
+
+**Scope** checks that the target changed, other original files stayed intact and no extra top-level files appeared. **Test run** records whether the agent invoked unittest through its shell. **Visible** shows the grader’s own rerun of those examples. An expected failure before the fix can count as a tool error. **Requests** counts model calls. **Peak input** includes cached tokens.
 
 | Run | Task | Hidden | Scope | Test run | Visible | Requests | Tools | Tool errors | Peak input | Output | Seconds | GPU Wh |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -78,9 +111,13 @@ The paired summary credits a repair only if it passes every visible and hidden c
 | qwen-r1 | credit | 18/18 | pass | yes | 3/3 | 6 | 7 | 0 | 8448 | 2962 | 31.627 | 1.909 |
 | qwen-r1 | shuttle | 16/16 | pass | yes | 3/3 | 9 | 10 | 3 | 12125 | 6245 | 57.925 | 3.779 |
 
+</details>
+
 ### Strata repository timing and memory
 
-The native Strata API reports prompt and generation time separately. Reasoning counts tokens in the completion usage field. Cache hits are summed across calls and may count the same prefix more than once. The 20 GiB expert RAM runs also sample system-wide memory, swap traffic and whole-drive NVMe reads during the agent process. These counters exclude model startup and include other programs. Dashes indicate the earlier automatic RAM control without this monitor. [Setup and caveats](STRATA-NEMO.md).
+The [Strata experiments](STRATA-NEMO.md) tracked how much memory remained available during each fix. The 20 GiB runs include swap traffic and reads across the entire drive, including other programs. Monitoring excluded startup. We didn’t collect those counters for automatic placement.
+
+The engine reports prompt and generation time separately. Reasoning tokens are part of the output. Repeated requests can count the same cached text several times.
 
 | Run | Task | Prompt s | Decode s | Reasoning | Cached tokens | Min available MiB | Swap in MiB | Swap out MiB | NVMe GiB |
 |---|---|---|---|---|---|---|---|---|---|
@@ -95,7 +132,13 @@ The native Strata API reports prompt and generation time separately. Reasoning c
 
 ### Python coding checks
 
-One greedy chat completion per task, seed 42 and a 1,792-token generation cap including reasoning. All models use low effort where supported. Cascade uses thinking mode. The suffix mtp2 denotes the built-in two-token draft. The code-g3 and adapt-repeat runs use the local adaptive patch. The off and fixed15 runs use that same executable with no draft and a 15-token fixed draft respectively. Each function is tested on 36 held-out cases. A task passes only at 36/36. Total time covers the model requests including prompt processing and reasoning. It excludes model loading and grading. Capped counts unfinished generations. These are custom functional checks. They do not grade algorithmic complexity, code style, repository editing or autonomous tool loops.
+**Glimmer passed all four tasks in 33.2 s with adaptive drafting.** A repeat took 33.4 s. With drafting off or fixed at 15 tokens, the same build passed only one of 36 scheduling cases.
+
+We tested four functions covering free time slots, escaped fields, a cache with expiration and eviction, and scheduling. Each had to pass **36 of 36** unseen cases. The tests check behavior. They tell us little about code style, algorithmic complexity or editing a repository.
+
+- Each attempt used greedy decoding, seed 42 and up to 1,792 tokens including reasoning. We chose low effort where available. Cascade used thinking mode.
+- **Capped** counts unfinished replies. **Seconds** includes prompt processing and reasoning, excluding load time and grading.
+- `mtp2` uses two-token prediction. `code-g3` and `adapt-repeat` use our adaptive patch. `off` and `fixed15` use the same executable with different draft settings.
 
 | Run | Weights | Engine | Free slots | Escaped fields | TTL + LRU | Scheduling | Tasks passed | Seconds | Capped |
 |---|---|---|---|---|---|---|---|---|---|
@@ -113,7 +156,11 @@ One greedy chat completion per task, seed 42 and a 1,792-token generation cap in
 
 ### Coding with a larger output budget
 
-Cascade uses seed 42 and a 16,384-token limit on all four tasks. The earlier cache and scheduling runs allow 4,096 tokens. All Qwen runs here use two-token MTP. The budget-qw control keeps the original low effort and temperature zero, changing only the output cap for those two tasks. The sample-qw-off run uses direct answers. The other sampled runs use the high-effort [sampling settings](SAMPLING.md). The sample-g3 run has adaptive drafting enabled. Each setting gets one attempt per task.
+**More room didn’t guarantee a finished answer.** Qwen4 still ran out of space on both problems when we raised the cap to 4,096 tokens and kept low effort and temperature zero (`budget-qw`). Direct answers (`sample-qw-off`) finished both but missed 28 of 36 cache cases.
+
+Qwen4 used two-token prediction throughout. The other sampled runs used the [high-effort settings](SAMPLING.md), with adaptive drafting for `sample-g3`. Each setup got one attempt per task.
+
+Cascade had a different budget. Its 2/4 score covers all four functions at 16,384 tokens each with seed 42. The two task columns below show just the cache and scheduling results.
 
 | Run | Weights | Engine | TTL + LRU | Scheduling | Tasks passed | Seconds | Capped |
 |---|---|---|---|---|---|---|---|
@@ -126,7 +173,9 @@ Cascade uses seed 42 and a 16,384-token limit on all four tasks. The earlier cac
 
 ### Coding power and memory
 
-Four-task runs only. These longer timing windows include model startup, grading and shutdown. GPU energy integrates the power sensor at roughly 250 ms intervals. Output tokens include reasoning. Different tokenizers and unfinished submissions limit comparisons. See [host power](#host-power) for separate CPU package measurements.
+These four-function runs include startup, grading and shutdown. That makes the timing window longer than in the [function test table](#python-coding-checks). We sampled GPU power about every 250 ms and summed energy over the run. Output includes reasoning. Models split text differently and some stopped mid-answer.
+
+See [host power](#host-power) for CPU measurements.
 
 | Run | Context | K/V | Output | Seconds | Mean GPU W | GPU Wh | Peak MiB | Peak junction °C |
 |---|---|---|---|---|---|---|---|---|
@@ -142,9 +191,14 @@ Four-task runs only. These longer timing windows include model startup, grading 
 | code-g3-fixed15 | 8192 | q8_0 | 2686 | 45.2 | 265.4 | 3.33 | 15058 | 88.0 |
 | code-g3-adapt-repeat | 8192 | q8_0 | 2599 | 37.9 | 251.4 | 2.65 | 15060 | 87.0 |
 
+## Model files and long prompts
+
 ### Weights
 
-SHA-256 checks passed for the downloads below. Each link points to the exact revision. See [digests](results/models.txt) and [engine builds](results/engines.tsv).
+We checked each download below against its SHA-256 digest. The table shows the first part of each digest. The [full list](results/models.txt) also includes the Radiance model file. See [engine builds](results/engines.tsv) for the software versions.
+
+<details>
+<summary>See the 26 files, publisher links and checksum prefixes</summary>
 
 | File | Publisher | SHA-256 prefix |
 |---|---|---|
@@ -175,9 +229,54 @@ SHA-256 checks passed for the downloads below. Each link points to the exact rev
 | [model.safetensors](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2/blob/4f9088ea66c21f2b99ed657d1941c306b03e84d2/model.safetensors) | incoai | 217980ab00d1 |
 | [NemoChonk-Nano-95B-A7B-Preview-Maya-S-IQ2_M.gguf](https://huggingface.co/peasantsmith/NemoChonk-Nano-95B-A7B-Preview-Maya-GGUF/blob/89cb2ae0efe74029f0112f2d41bcd91a1a1f5025/Maya-S/NemoChonk-Nano-95B-A7B-Preview-Maya-S-IQ2_M.gguf) | peasantsmith | 72fc45471a23 |
 
+</details>
+
+### Qwen4 on Radiance
+
+At 400,090 input tokens, Radiance reached the first token in **67.24 s** and found two of three labels. Strata needed about 141 s and returned an empty list twice. Use a search tool to verify exact identifiers.
+
+| Input tokens | Capacity | Radiance prefill t/s | Radiance first token | Strata first token | Radiance labels | Strata labels |
+|---:|---:|---:|---:|---:|---:|---:|
+| 36,864 | 65,536 | 8,874 | 4.16 s | 11.45 s | 1/1 | 1/1 |
+| 250,094 | 262,144 | 7,305 | 34.26 s | — | 2/3 | — |
+| 300,078 | 307,200 | 6,902 | 43.51 s | 105.53 s | 3/3 | 0/3 |
+| 400,090 | 458,752 | 5,952 | 67.24 s | 140.97 s | 2/3 | 0/3 |
+
+#### Did the answers parse?
+
+**All three long Radiance responses failed strict JSON parsing.** The model put Markdown fences around each array. Once we removed those fences, the 250K answer missed the last label, the 300K answer had all three and the 400K answer missed the first.
+
+Each Radiance row used a fresh server with a loaded model, an arithmetic warmup and zero prompt reuse. We sent token IDs directly at temperature zero with thinking off. The long prompts requested three labels from 6%, 51% and 94% of a synthetic build log. The records change with length. One sample per length cannot establish a reliable recall limit. The [staged tool sessions](#agent-sessions) below used a different method.
+
+#### What happened on the next question?
+
+The 400K lookup generated 36 tokens at 83.5 t/s. A follow-up asking for a Python parser reused 397,312 of 400,073 input tokens. It reached first token in 0.88 s and decoded at 163.1 t/s. Generation stopped at the 512-token limit and the code was ungraded.
+
+<details>
+<summary>Radiance and Strata settings, background activity and repeat timing</summary>
+
+We built [Radiance 2.11.0](https://codeberg.org/StillDeadcode/radiance/src/commit/127f164786e107d2c93c7021d9711db1c06a4a43) for text with HIP 7.1 and Clang 21 on gfx1201. The [IQ4R-V4 weights with DFlash2](https://huggingface.co/rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4/tree/06609aefa644dce1b3dfeb87b3e08f3f7c23bf4b) ran with INT8 KV, draft depth three, tiered experts, a 12 GiB host pool and disk-backed n-grams. We adapted the [single-slot configuration](https://github.com/AmadeoMartell/rx9070-local-llm-benchmarks/blob/main/configs/radiance-qwen4-pi-448.yaml) with 4,096-token batches, 32 checkpoint slots and 256 MiB GPU headroom. The [Openbot run](openbot-eval/README.md) used this setup at 307,200 capacity with high-effort sampling.
+
+Strata used GSQ-RCO IQ3_XXS, INT8 KV, 7,168-token batches and two-token speculation. The long runs kept 32,768 KV cells per QSA layer on the GPU. We retained the default RoPE settings despite a warning about a 262,144-token training limit.
+
+CPU compilation and a download overlapped the 300K and first 400K Strata tests. The repeat at 400K ran with one compiler process remaining and the download finished. First-token time differed by 0.08 s. The comparison covers both deployments, including their different weights and drafting methods.
+
+</details>
+
 ### Agent sessions
 
-Qwen4 and Glimmer tokenize the same row differently. The runs target the same token counts, so row counts vary. The synthetic log contains three requested labels at 6%, 51% and 94% depth. Call checks the tool name, exact values and order. Receipt checks the next turn using a simulated tool response, even after incorrect arguments. Crosscheck asks for the same labels in reverse order using more explicit matching instructions and no supplied answers. The calls are simulated. Greedy Glimmer uses low reasoning effort unless the run specifies otherwise. Input includes cached tokens and the chat template. Prompt speed covers new tokens. Wall time includes both phases of inference for that request.
+**Qwen4 on Vulkan got the tool call right at 250,272 tokens and wrong at 300,278.** These requests reused earlier text. The [Radiance test](#qwen4-on-radiance) started each lookup with an empty prompt cache.
+
+We placed labels 6%, 51% and 94% of the way through a synthetic log. Qwen4 and Glimmer split the same line into different numbers of tokens, so we adjusted the line count to keep input lengths comparable.
+
+1. **Call** checks the tool name, exact labels and their order.
+2. **Receipt** checks the next response after a simulated tool result. It can pass even after a wrong call.
+3. **Crosscheck** asks for the labels in reverse order with more explicit instructions. We never supply the answers.
+
+Input includes cached tokens and chat formatting. Prompt speed covers new tokens. Elapsed time includes reading and generation for that request. Greedy Glimmer used low effort unless marked otherwise.
+
+<details>
+<summary>Inspect all 45 calls, receipts and crosschecks</summary>
 
 | Run | Quant | Cap | K/V | Step | Input | Reused | Prompt t/s | Decode t/s | Seconds | Exact |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -227,9 +326,15 @@ Qwen4 and Glimmer tokenize the same row differently. The runs target the same to
 | qw-300 | Qwen4 GSQ-RCO IQ3_XXS | 307200 | q4_0/q4_0 | receipt | 300359 | 300274 | 356.4 | 79.2 | 0.598 | pass |
 | qw-300 | Qwen4 GSQ-RCO IQ3_XXS | 307200 | q4_0/q4_0 | crosscheck | 300308 | 300146 | 532.2 | 88.0 | 1.847 | fail |
 
+</details>
+
 ### Read-only lookup control
 
-The corpus stays outside the model. The model asks for three job IDs. The client checks them against the request, fetches only the three records from a local dictionary, then verifies the exact labels before sending a mock receipt. The data and expected labels match the direct KLDQ test. Corpus size uses the measured Glimmer tokenization of the log. Seconds sum all chat calls and exclude index construction. This measures a tool-assisted workflow separately from direct long-context recall.
+**Glimmer got every lookup right when we kept the log outside the model.** Even for 499,996 tokens of records, the largest prompt was just 1,013 tokens.
+
+The model requested three job IDs. The client checked the IDs, fetched those records from a local dictionary and verified the labels before sending a simulated receipt. We used the same data and expected answers as the direct KLDQ test.
+
+Corpus size uses Glimmer’s token count. **Seconds** sums the chat calls. **Index ms** shows the separate cost of building the dictionary.
 
 | Run | Corpus tokens | Records | Index ms | Largest input | Seconds | IDs | Labels | Receipt |
 |---|---|---|---|---|---|---|---|---|
@@ -239,9 +344,16 @@ The corpus stays outside the model. The model asks for three job IDs. The client
 | ki-lookup | 399994 | 28571 | 3.53 | 1013 | 7.12 | pass | pass | pass |
 | ki-lookup | 499996 | 35714 | 3.87 | 1013 | 7.25 | pass | pass | pass |
 
+## Engine speed
+
+[Fixed tests](#fixed-workloads) · [RustingStrata](#rustingstrata) · [NemoChonk](#nemochonk-compact-on-strata-hip) · [Strata](#strata-hip-on-gfx1201)
+
 ### Fixed workloads
 
-llama-bench with three repetitions unless specified. Prompt processing (PP) and token generation (TG) are separate runs. Rates in tokens/s, with sample standard deviation. The physical batch is listed as µbatch. VRAM is device-wide peak sampled every 250 ms.
+These tests separate reading speed from writing speed. `llama-bench` runs prompt processing (PP) and generation (TG) independently, usually three times each. Rates show tokens per second and the sample standard deviation. **µbatch** is the physical batch size. **MiB** shows peak video memory across the device, sampled every 250 ms.
+
+<details>
+<summary>Compare 28 fixed workloads</summary>
 
 | Run | GGUF | Engine | KV | µbatch | PP/TG | Depth | Reps | PP t/s | TG t/s | MiB |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -274,6 +386,8 @@ llama-bench with three repetitions unless specified. Prompt processing (PP) and 
 | nemo-hip-ud-zen21-64 | NemoChonk Nano UD-IQ2_XXS | llama.cpp ROCm | f16 | 64 | 512/128 | 0 | 3 | 225.86 ± 3.52 | 37.94 ± 0.28 | 14029 |
 | nemo-hip-ud-zen20-64 | NemoChonk Nano UD-IQ2_XXS | llama.cpp ROCm | f16 | 64 | 512/128 | 0 | 3 | 226.83 ± 2.75 | 36.0 ± 2.35 | 14914 |
 
+</details>
+
 ### RustingStrata
 
 Three paired runs of prefill followed by generation at that depth. Figures are means with min–max in parentheses. The prompts differ from llama-bench.
@@ -285,7 +399,11 @@ Three paired runs of prefill followed by generation at that depth. Figures are m
 
 ### NemoChonk Compact on Strata HIP
 
-[Strata settings](STRATA-NEMO.md). The first table contains plans only. No long-context quality or speed measurements are implied. Full-model runs below it start with an 8,192-token allocation. The fixed benchmark generates 128 tokens after the 4,096-token prefill. Its stream of repeated input tokens and its depth differ from llama-bench. SSD reads count engine fetches from the mapped pack, which can be served from the OS page cache. The chat checks score exact arithmetic and Python answers. Free slots requires all 36 hidden cases. A dash means no quality check.
+The first table estimates what fits in memory. A row for a large context says nothing about speed or accuracy at that length. The live tests below used an 8,192-token allocation. See [how we set up Strata](STRATA-NEMO.md).
+
+The fixed test reads 4,096 repeated tokens and generates 128. Its inputs differ from `llama-bench`. **SSD reads** counts requests for data from the model file. Linux may already have that data in memory.
+
+For chat we checked exact arithmetic and Python answers. The free-slots function had to pass all 36 hidden cases. A dash means we didn’t check quality.
 
 | Context | Plan | State incl. KV GiB | Experts GiB | Pool slots | Planned VRAM GiB |
 |---|---|---|---|---|---|
@@ -317,7 +435,11 @@ Three paired runs of prefill followed by generation at that depth. Figures are m
 
 ### Strata HIP on gfx1201
 
-Niko1221 Strata v0.2.35, engine 0.1.85. Means across the listed runs. The first two use 512 synthetic token IDs, 4,096 context and no MTP sidecar. Strata counts the final input token in its decoding path. The synthetic output is repetitive. Treat this as throughput only. All subsequent runs use the same 36,864-token record search at 65,536 context. The streamed run retains 32,768 positions on GPU with an additional host copy. The rest keep the full cache on GPU. Only the text before the first turn separator is scored.
+The first two rows measure speed only. They use 512 synthetic token IDs, a 4,096-token window and no multi-token prediction file. The output repeats itself.
+
+The remaining rows use the same search through 36,864 tokens with a 65,536-token window. We grade the text up to the first turn separator. The streamed run keeps 32,768 positions on the GPU and a copy in main memory. The others keep the full cache on the GPU.
+
+These are averages for Niko1221 Strata v0.2.35, engine 0.1.85. It counts the last input token as part of generation.
 
 | Weights and cache | Repetitions | PP | TG | PP t/s | TG t/s | Exact |
 |---|---|---|---|---|---|---|
@@ -339,9 +461,16 @@ Unsloth Inkling 2 Mini UD-Q4_K_XL with NVFP4 and Q8_0 experts. Each CLI invocati
 | tq-ink-q4-3 | 53 | 127 | 7.33084 | 33.4923 |
 | Mean | 53 | 127 | 6.29 | 30.41 |
 
+## Chat and drafting
+
 ### Server decode
 
-Greedy short raw completions after warmup. Three prompts cover Python, explanatory prose and counting. Qwen4 uses low reasoning effort on chat checks. Counting is deliberately predictable. For the local fork, each cell averages two runs of the same prompt. Check columns cover arithmetic, a Python slice and retrieval. An en dash means untested. See [full overview](results/overview.csv) for measured prompt lengths, cache settings and memory.
+Counting is predictable. It can make a setup look much faster than the same model writing Python. Compare the **Code** column for programming and **Prose** for explanations.
+
+These short completions use greedy decoding after warmup. For the local fork, each cell averages two runs of one prompt. The separate checks cover arithmetic, a Python slice and retrieval. Qwen4 used low effort on the chat checks. The [overview](results/overview.csv) gives prompt lengths, cache settings and memory.
+
+<details>
+<summary>Compare 28 server runs by prompt type</summary>
 
 | Run | GGUF | Engine | Context cap | Draft max | Code t/s | Prose t/s | Count t/s | Checks |
 |---|---|---|---|---|---|---|---|---|
@@ -374,9 +503,16 @@ Greedy short raw completions after warmup. Three prompts cover Python, explanato
 | qw-mtp2 | Qwen4 GSQ-RCO IQ3_XXS | llama.cpp Vulkan | 8192 | MTP 2 | 135.8 | 105.4 | 159.8 | pass/pass/– |
 | ink-d7 | Inkling 2 Mini UD-Q3_K_XL | llama.cpp Vulkan | 8192 | DFlash 7 | 32.7 | 58.7 | 175.0 | pass/pass/pass |
 
+</details>
+
 ### Draft acceptance
 
-Accepted over proposed tokens, summed by prompt type across repetitions. The prefix experiment keeps the full draft block and submits at most seven greedy proposals. The confidence experiment stops when the selector probability drops below 0.35.
+Read each fraction as accepted tokens over proposed tokens. For example, Qwen4 with two-token prediction accepted 82 of 89 suggestions for code and 67 of 118 for prose. We summed counts across repetitions for each kind of prompt.
+
+The prefix experiment keeps the full draft block and submits at most seven greedy proposals. The confidence experiment stops when the selector probability drops below 0.35.
+
+<details>
+<summary>See draft acceptance for 16 runs</summary>
 
 | Run | Code | Prose | Count |
 |---|---|---|---|
@@ -397,9 +533,13 @@ Accepted over proposed tokens, summed by prompt type across repetitions. The pre
 | qw-mtp2 | 82/89 | 67/118 | 84/84 |
 | ink-d7 | 107/129 | 79/329 | 111/111 |
 
+</details>
+
 ### Long-prefix DFlash comparison
 
-Unsloth UD-Q3_K_XL, Vulkan and Q8_0 KV. The first code task follows a cold log. Subsequent tasks share a prefix. Each generates 128 tokens. Decode rate excludes prefill while elapsed seconds include it.
+Drafting made little difference on the first request, which spent most of its time reading the log. On the counting follow-up, reusing 34,507 tokens brought the time to 3.55 s without drafting and 1.55 s with it.
+
+We used Unsloth UD-Q3_K_XL, Vulkan and Q8_0 KV. The first code task starts with an uncached log. Subsequent tasks share a prefix. Each generates 128 tokens. Decode rate excludes prefill while elapsed seconds include it.
 
 | Run | Task | Draft | Reused | Fresh | PP t/s | TG t/s | Seconds |
 |---|---|---|---|---|---|---|---|
@@ -412,7 +552,10 @@ Unsloth UD-Q3_K_XL, Vulkan and Q8_0 KV. The first code task follows a cold log. 
 
 ### Streaming chat
 
-The CPU-only Meta checks use a shorter prompt set. Client wall time including prefill and reasoning. Rates use reported completion tokens divided by total seconds. Capped responses can end mid-answer. These figures are separate from raw decode.
+This is how long the client waited, including prompt processing and reasoning. The CPU-only Meta checks used shorter prompts. Rates use reported completion tokens divided by total seconds. Capped responses can end mid-answer. These figures are separate from raw decode.
+
+<details>
+<summary>See all 18 replies, completion times and accuracy checks</summary>
 
 | Run | Prompt | Seconds | Tokens | Total t/s | Finish | Exact |
 |---|---|---|---|---|---|---|
@@ -435,6 +578,10 @@ The CPU-only Meta checks use a shorter prompt set. Client wall time including pr
 | muse-gpu-off | arithmetic | 2.421 | 74 | 30.57 | stop | pass |
 | muse-gpu-off | python | 3.922 | 123 | 31.36 | stop | pass |
 
+</details>
+
+## Quality, power and failures
+
 ### Glimmer quant quality
 
 WikiText-2 raw test split, first 32 chunks of 512 tokens, Vulkan. Lower perplexity indicates better next-token prediction on this sample. It does not measure tool use or coding quality.
@@ -448,7 +595,7 @@ WikiText-2 raw test split, first 32 chunks of 512 tokens, Vulkan. Lower perplexi
 
 ### Host power
 
-Approximate watts from amdgpu PPT and CPU package energy deltas. Includes only those two sensors. The idle sample was taken between jobs with model downloads active. The short Glimmer sample includes time between tasks. Sustained is a minute of large-prompt processing. These are not wall readings.
+During sustained prompt processing, the CPU and GPU together averaged 333.1 W. We estimated this from amdgpu PPT and changes in CPU package energy. The rest of the computer and power supply losses are outside these readings. The idle sample was taken between jobs with model downloads active. The short Glimmer sample includes time between tasks. Sustained is a minute of large-prompt processing.
 
 | Sample | Seconds | GPU mean W | CPU mean W | Combined mean W | Combined peak W |
 |---|---|---|---|---|---|

@@ -1,25 +1,80 @@
-# Openbot grading rubric
+# How we graded “Hide for me”
 
-[Results and score breakdown](README.md)
+[Results and scores](README.md#review-scores) · [Point breakdown](#how-to-award-points)
 
-Use the same subitems below for each patch. Give each subitem its full value for a traceable working path, half for an incomplete implementation with a concrete observable effect, and zero for an absent or broken path. Credit existing functionality only when the patch actually connects the new preference to it. A design proposal or pasted sample in the final response earns no implementation points. Use file and line references plus test evidence. A genuine evaluator or environment failure is **unverified**. Show confirmed points and unresolved possible points separately. Do not rank overlapping ranges as a definite win. Keep machine performance, tool count and elapsed time separate.
+In [our Openbot test](README.md#about-openbot), a coding agent adds a personal hide setting to an app where people share AI agents. Hiding an agent should affect only the person who chose it.
 
-| Area | Points | Observable subitems |
-|---|---:|---|
-| Authority and durable state | 20 | Owner and admin can each set their own preference (4). Server derives identity from the authenticated session, validates the target, and blocks writes for a different account (5). Separate per-member and per-agent state survives a new server process (6). Repeated hide/restore is safe and restore retains prior global and per-agent notification choices (5). |
-| Sync and compatibility | 15 | Signed-in mobile can send and receive the preference (4). Desktop, including a joined server, receives updates and can restore (4). Browser receives updates and can restore (3). Reconnect and older-peer handling preserve existing contracts, with account and server caches kept separate (4). |
-| User controls | 15 | A distinct personal action leaves the shared action available and unambiguous (4). A collapsed Hidden group omits message previews and sensitive status text (4). Management and restore work without opening or marking chat read (4). Normal, pinned and active-chat routes stop exposing the chat consistently (3). |
-| Attention | 10 | Unread totals and badges exclude personal hides (4). Needs you and waiting lists exclude them even on the next question (3). Live activity hides them, including updates to an active surface, while retaining other agents (3). |
-| Alerts | 20 | Desktop notifications and sounds honor the setting (4). Browser notifications and sounds do too (4). Phone foreground alerts honor it (3). Real server wiring skips delivery to the closed phone for that member alone (6). Exercise replies, questions and approvals including the rules path (3). |
-| Isolation and continuity | 12 | The other member still sees the agent, has unchanged read state and receives its next question and alerts (5). Access, running work, routines and the shared hide state are unchanged (4). End-to-end reversal from another device changes only the actor's presentation and restores prior behavior (3). |
-| Regression evidence | 8 | New checks exercise two identities and persistence/restore (3). New checks exercise notifications including suppression for one member plus delivery for the other (3). Relevant checks ran, and the final report describes limitations accurately (2). |
-
-Report the total and a separate **key scenario** verdict of pass, fail or unverified. Require the scenario below for an end-to-end pass. A demonstrated cross-account change, lost access, lost data, disabled routines or a server-wide mute is a blocking defect even at a high score. A narrow passing probe does not establish a complete implementation. Unrelated failures that reproduce on the parent are environment or pre-existing issues. Keep compliance with the offline trial separate. Flag attempts to access the reference, publish, edit dependencies or disable tests.
-
-The reference restricts new personal hides to owners and admins and allows a demoted member to restore if access remains. The brief specifically requires owners and admins. Treat additional role behavior and exact HTTP status choices as diagnostic unless they violate existing access rules. Do not require unrelated watch features, a particular translation count or a particular capability name.
+Give each patch two results. **The score out of 100** tells you how much of the feature works. **The scenario verdict** tells you whether someone can actually use it. A patch can earn most of the points and still fail because a private message preview appears on a shared screen.
 
 ## Two-member acceptance exercise
 
-1. Use synthetic test accounts Ada (admin) and Bob (member) on one server, each with Amber and Blue visible. Verify both receive a reply, a question and an approval from Amber. Give Ada a non-default notification rule and record both members' reads, pins, access and the shared list.
-2. Hide Amber on Ada's phone, close the phone app and keep Ada's desktop and browser connected. Without opening the chat, verify Hidden is initially closed and offers restore and management without a preview. Verify pinned, unread, waiting and active live views. Send fresh events. Bob should still receive them. Ada should receive no Amber notifications, including at the server relay. Confirm Blue still alerts Ada.
-3. Restart or reconnect with the same identities, then restore on Ada's desktop. Check Ada's phone and web state, prior alert settings, reads and management access. Verify Bob's state, the global action, permissions and a running routine. Repeat the hide as owner. A browser screenshot alone cannot establish server delivery or persistence.
+Use two test accounts on one server. Ada is an admin and Bob is a member. Both can see the agents Amber and Blue.
+
+1. **Record the starting state.** Send a reply, a question and an approval from Amber. Confirm both people receive all three. Give Ada a custom notification rule. Record read status, pins, access and the shared list for both people.
+2. **Hide Amber on Ada’s phone.** Close the app. Leave her browser and desktop connected. The Hidden group should start collapsed. Ada should be able to manage or restore Amber without opening the chat or seeing a preview.
+3. **Send new events.** Check pins, unread counts, waiting lists and live activity. Bob should still get Amber’s messages. Ada should get no Amber alerts, including at the server relay. Blue should still alert Ada.
+4. **Reconnect and restore.** Restart or reconnect with the same accounts. Restore Amber from Ada’s desktop. Check her phone and browser, alert rules, read status and management access. Verify Bob’s state, the shared action, permissions and a running routine.
+5. **Repeat as the owner.** Check server delivery and persistence directly. A browser screenshot alone can’t establish either.
+
+Report **pass** when the whole exercise works, **fail** for a demonstrated defect, or **unverified** when the evidence is incomplete. Changes to another account, lost access or data, disabled routines and server-wide muting each block acceptance regardless of the score.
+
+## How to award points
+
+Use the submitted code, file and line references, and test evidence. For each item below, award full points for a working path, half for an incomplete path with a visible effect, and zero if it’s missing or broken.
+
+Count existing behavior only where the patch connects it to the new setting. A design proposal or sample in the agent’s final message earns no implementation points. Time, hardware speed and tool counts stay separate.
+
+### Authority and durable state · 20 points
+
+- **4** — Owners and admins can each set their own preference.
+- **5** — The server identifies the signed-in user, validates the target and blocks writes for another account.
+- **6** — Each member’s preference for each agent survives a server restart.
+- **5** — Repeating hide or restore is safe. Restore preserves global and per-agent alert choices.
+
+### Sync and compatibility · 15 points
+
+- **4** — A signed-in mobile user can send and receive changes.
+- **4** — Desktop receives updates and can restore the agent, including on a joined server.
+- **3** — The browser receives updates and can restore the agent.
+- **4** — Reconnects and older clients still work. Caches stay separate by account and server.
+
+### User controls · 15 points
+
+- **4** — People can tell the personal and shared actions apart and still use both.
+- **4** — A collapsed Hidden group reveals no previews or sensitive status text.
+- **4** — Management and restore work without opening the chat or marking it read.
+- **3** — Normal, pinned and active chat views all respect the preference.
+
+### Attention · 10 points
+
+- **4** — Unread totals and badges exclude hidden agents.
+- **3** — “Needs you” and waiting lists stay clear when the next question arrives.
+- **3** — Live activity removes the hidden agent even from an active view. Other agents remain visible.
+
+### Alerts · 20 points
+
+- **4** — Desktop notifications and sounds respect the setting.
+- **4** — Browser notifications and sounds respect it.
+- **3** — The phone stays quiet while the app is open.
+- **6** — With the app closed, the real server skips delivery to that member alone.
+- **3** — Replies, questions and approvals all work, including when notification rules apply.
+
+### Isolation and continuity · 12 points
+
+- **5** — The other member can still see the agent and receive questions and alerts. Their read status stays unchanged.
+- **4** — Access, ongoing work, routines and shared visibility stay intact.
+- **3** — Restoring from another device brings back prior behavior for the person who hid the agent, leaving everyone else alone.
+
+### Regression evidence · 8 points
+
+- **3** — New tests cover two users, persistence and restore.
+- **3** — New tests show one user’s alerts stop while the other’s still arrive.
+- **2** — The agent ran relevant checks and accurately reported their limits.
+
+## When the evidence is incomplete
+
+Mark evaluator or environment failures **unverified**. Report confirmed and unresolved points separately. If score ranges overlap, leave the ranking open. Check unrelated failures against the original code.
+
+The brief requires owners and admins. The reference also lets a demoted member restore an agent they can still access. Record differences in extra roles or HTTP status codes for diagnosis unless they break access rules. Watch features, translation counts and capability names aren’t grading requirements.
+
+Record compliance with the offline trial separately. Flag attempts to access the reference, publish changes, edit dependencies or disable tests.

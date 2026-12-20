@@ -1,8 +1,22 @@
-# Two repository repairs
+# Two small bugs and 40 tests
 
-[Interpretation](SPEED.md) · [Notebook](../BENCHMARKS.md)
+[All 20 setups](../BENCHMARKS.md#oh-my-pi-repository-tasks) · [Speed experiments](SPEED.md)
 
-Each pair uses fresh copies of the same two repositories. Wall time includes the agent, prompts and tools. It excludes startup and grading. A repair needs a clean agent exit, scoped edits, a test invocation and all visible and hidden tests passing.
+We gave each agent a fresh copy of two broken Python projects. One allocates invoice credits. The other decides who boards a shuttle. The agent could read files, make edits and run tests.
+
+**Qwen4 with thinking off finished both fixes in 27.63 seconds.** Inkling on Nib at low effort took 30.08 seconds. Both passed all 40 tests. The [full comparison](../BENCHMARKS.md#oh-my-pi-repository-tasks) includes Glimmer, Qwen4 and the other controls.
+
+## Why passing every test can still earn 1/2
+
+A repair counts when the agent changes only the requested source, runs the tests, passes all visible and hidden cases, and exits cleanly.
+
+Cascade’s shuttle fix passed all 16 hidden tests and all three visible ones. The agent kept calling tools until the relay stopped it at 14 requests. Only the invoice fix met all four conditions.
+
+## Selected runs
+
+Read **Wall s** for total seconds on both jobs, including prompts and tools. It excludes startup and grading. **Prefill** is time spent reading new input. **Decode** is time spent generating the output. **Agent t/s** spreads those output tokens over the entire job.
+
+The names below match the benchmark records. `nib` and `inkling` are two ways of running Inkling. `nemo` and `maya` are Mistral setups. The invoice grader has 18 hidden cases and the shuttle grader has 16. Each project also has three visible tests.
 
 | Profile | Calls | New input | Prefill s | Output | Decode s | Decode t/s | Agent t/s | Wall s | Hidden / 34 | Visible / 6 | Repairs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -14,5 +28,3 @@ Each pair uses fresh copies of the same two repositories. Wall time includes the
 | maya-stage65-r2 | 12 | 9090 | 10.95 | 5565 | 107.74 | 51.65 | 46.12 | 120.66 | 34 | 6 | 2/2 |
 | nib-low-1 | 9 | 11866 | 3.2 | 3453 | 25.29 | 136.54 | 114.78 | 30.08 | 34 | 6 | 2/2 |
 | nib-none-1 | 11 | 14367 | 3.85 | 4135 | 29.67 | 139.39 | 117.02 | 35.34 | 34 | 6 | 2/2 |
-
-Cascade's shuttle edit passed all 16 hidden and three visible tests. The agent was still calling tools when the relay stopped it at 14 requests. Only the credit repair met the clean-exit rule. The [full comparison](../BENCHMARKS.md#oh-my-pi-repository-tasks) includes the lower-effort and direct-answer controls.

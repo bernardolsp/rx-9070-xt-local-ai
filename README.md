@@ -1,40 +1,55 @@
-# Local coding agents on a Radeon RX 9070 XT
+# Coding on a single Radeon RX 9070 XT
 
-What can one 16 GB GPU and 32 GB of system RAM handle? We measured inference speed, long-context recall and coding tasks ranging from a single Python function to a feature spanning a server and three clients.
+How far can you get with a coding model running on a 16 GB graphics card and 32 GB of RAM? We tried small Python fixes, long log searches and a feature that had to work across a server, desktop, browser and phone.
+
+[Choose a setup](GUIDE.md) · [Read the Openbot results](openbot-eval/README.md) · [Browse the benchmarks](BENCHMARKS.md)
+
+## What is the Openbot test?
+
+[Openbot](https://github.com/openbot-hub/openbot) is an app for working with several AI agents in one place. A family can share a server, with each person chatting to their own agents. If you manage that server, you might need to change someone else’s agent settings without seeing their chat previews or getting their notifications.
+
+That’s the idea behind [“Hide for me”](https://github.com/openbot-hub/openbot/issues/11831#issuecomment-7849948145). At the version we tested, hiding an agent changed the list for everyone. Muting it left the chat in your list.
+
+We turned that feature request into a coding test. We ran Qwen4, Glimmer and Inkling in **five different setups**. Each started from the same copy of Openbot and got one uninterrupted attempt to implement the feature and run tests. Then we checked the patches ourselves.
+
+Four patches picked the right people to notify in every server test. **None got the whole feature right.** Even Qwen4 on Radiance, which tied for the highest score, could leave a chat pinned and show the alerts you wanted to silence.
 
 ## Which model would we use?
 
-**For repeated agentic coding rounds, start with local Glimmer 1.5 30B and a reviewer.** It produced the quickest full Openbot submission in 16m 12s. Inkling took 62m 16s and earned the highest score. Every submission missed part of the end-to-end scenario, so give the next round a specific failing check. We timed the initial attempts. The reviewer-guided retry is our recommendation for the next experiment.
-
-For **short edits in conversation**, Inkling on Nib with effort set to `none` was fastest. For **small fixes with comprehensive tests**, Qwen4 direct led, closely followed by Inkling at `low` effort with tools.
-
-[Read the practical guide](GUIDE.md) for the tested settings, a three-round example with a human or stronger model directing the work, and the tradeoffs behind each recommendation.
-
-## Results at a glance
-
-| Workload | Observed result | What to watch |
+| If you want to… | We’d start with | What happened here |
 |---|---|---|
-| [Three changes to one function](openbot-eval/DIALOGUE.md) | Inkling 2 Mini on Nib with effort set to none passed each stage in 4.63 s total. | The model saw its earlier answers. The final 30 checks include the earlier examples. |
-| [Two small repository repairs](BENCHMARKS.md#oh-my-pi-repository-tasks) | Qwen4 direct with two-token MTP finished both in 27.63 s. Inkling on Nib at low effort took 30.08 s. | Both passed all 40 checks. Each pair used a fresh agent for each task. |
-| [Openbot feature](openbot-eval/README.md) | Local Glimmer finished in 16m 12s. Inkling scored 72.5/100 in 62m 16s. | Server tests alone missed client notifications and cross-device failures. |
-| [Long-context tool use](BENCHMARKS.md#agent-sessions) | Qwen4 returned the right labels at 250,272 input tokens and missed at 300,278. | The allocated window was 307,200 tokens. This was a staged synthetic retrieval test with prefix reuse. |
-| [Mistral on limited memory](openbot-eval/SPEED.md#maya-s-on-hip) | Staged Maya-S finished both short repairs in 120.66 s. Compact at the same 65K capacity took 183.16 s. | Startup is excluded. The larger Openbot task was never scored on these configurations. |
+| Hand off a feature across several apps | [Qwen4 on Radiance](openbot-eval/README.md#what-broke) | It tied Inkling at 72.5/100 and finished in 23m 42s. Inkling took 62m 16s. |
+| Get a first patch back quickly | [Local Glimmer 1.5 30B](GUIDE.md#how-to-run-a-guided-retry) | It finished first in 16m 12s and scored 64.5/100. The desktop and server disagreed about what was hidden. |
+| Refine a function in chat | [Inkling 2 Mini on Nib](openbot-eval/DIALOGUE.md) | With reasoning effort set to `none`, it passed all three rounds in 4.63 seconds total. |
+| Fix a small bug with good tests | [Qwen4 with thinking off](BENCHMARKS.md#oh-my-pi-repository-tasks) | It fixed two repositories in 27.63 seconds. Inkling at low effort took 30.08 seconds. Both passed all 40 checks. |
+
+Radiance and Nib are the programs that run the models. Changing the program can also mean changing how the model is compressed and how it generates text. Four Openbot runs used this PC. The fifth used a hosted model for comparison. We haven’t timed how long a reviewer would need to get each patch ready to merge.
 
 ## Why throughput can mislead
 
-On Openbot, Qwen4 generated 81.0 tokens per second including tool time. Local Glimmer averaged 45.9, but finished about 30 minutes earlier because it generated 44,578 tokens to Qwen4’s 224,482. Inkling spent nearly 14 minutes summarizing its own history. Output totals include reasoning and summaries. Tokenizers differ across models.
+Qwen4 on Radiance wrote **103 tokens per second** across the whole job. Glimmer managed 46 and still finished seven and a half minutes earlier. The difference was how much each generated. Glimmer used 44,578 tokens, including reasoning. Qwen4 used 146,540.
 
-The [Openbot report](openbot-eval/README.md) compares three local deployments and one hosted Glimmer run through Stencil. It includes a [100-point rubric](openbot-eval/RUBRIC.md), a separate acceptance test, [per-run measurements](openbot-eval/runs.csv) and [throughput by prompt size](openbot-eval/depth.csv). Each deployment had one scored attempt. These comparisons describe the tested software, weights and settings together.
+Even summarizing a long conversation takes time. Inkling spent nearly 14 minutes on summaries alone. For a coding task, we’d look at [time to a patch and what still needs fixing](GUIDE.md) first.
+
+## Can you paste an entire log into the chat?
+
+We hid three labels in a build log. [Qwen4 on Radiance](BENCHMARKS.md#qwen4-on-radiance) found all three at 300,078 tokens and two at 400,090. It wrapped every long answer in Markdown, so a strict JSON parser rejected all three responses.
+
+For exact IDs, try a lookup tool. In a [separate Glimmer test](BENCHMARKS.md#read-only-lookup-control), the client fetched just the requested rows. Glimmer got every label right, even with nearly half a million tokens in the original log.
 
 ## Test system and methods
 
-- Radeon RX 9070 XT with 16 GB VRAM, Ryzen 5 7600X and two 16 GB DDR5-6000 modules.
-- Ubuntu 26.04.1, Mesa RADV 26.2.4 and HIP builds targeting gfx1201. One GPU workload ran at a time.
-- [Model revisions and checksums](results/models.txt), [engine builds](results/engines.tsv), [sampling settings](SAMPLING.md) and [Strata memory measurements](STRATA-NEMO.md) document the tested configurations. Some profiles used experimental local builds.
-- [oh-my-pi 19.8.4](results/omp-release.tsv) ran the repository tasks. Each short repair started from a broken Python fixture for invoice credit allocation or shuttle boarding. The agent could read, edit, write and use a shell in isolation. A separate grader checked 18 and 16 hidden cases respectively, plus three visible cases per task.
+We used a Radeon RX 9070 XT with 16 GB of video memory, a Ryzen 5 7600X and 32 GB of DDR5-6000 memory (two 16 GB sticks). We ran one GPU workload at a time on Ubuntu 26.04.1 with Mesa RADV 26.2.4 and HIP builds for gfx1201. Some builds included experimental changes.
+
+[oh-my-pi 19.8.4](results/omp-release.tsv) gave each agent tools to read, edit and test code in isolation. A separate grader checked the submitted changes. The [Openbot rubric](openbot-eval/RUBRIC.md) explains how a patch can earn points and still fail the user’s task.
 
 ## Explore the measurements
 
-The [benchmark notebook](BENCHMARKS.md) contains task scores, prefill and decode rates, draft acceptance, energy use and failed configurations. The [overview CSV](results/overview.csv) contains 126 records. Its 40 repository rows represent individual tasks. Three server configurations failed and one Cascade session hit the agent limit despite passing the tests. The [repair comparison](openbot-eval/REPAIRS.md) shows why that session earned no repair credit.
+- **Set up a model** with the [request examples](SAMPLING.md), [model checksums](results/models.txt) and [engine versions](results/engines.tsv).
+- **Compare workloads** in the [benchmark notebook](BENCHMARKS.md), [small repairs](openbot-eval/REPAIRS.md) and [long tool sessions](BENCHMARKS.md#agent-sessions).
+- **Investigate memory and speed** in the [Strata memory tests](STRATA-NEMO.md) and [Inkling and Mistral experiments](openbot-eval/SPEED.md#maya-s-on-hip).
+- **Check the numbers** in the [126 benchmark records](results/overview.csv), [Openbot runs](openbot-eval/runs.csv) and [requests by prompt size](openbot-eval/depth.csv).
 
-Run `python3 verify.py` with Python 3.10 or newer to check the published tables against the CSVs. It uses only the standard library. The measurements are a snapshot from December 2026. Raw conversations, generated patches, credentials, host configuration and internal launchers are excluded. This release supports analysis of the recorded results. Reproducing the full inference environment requires separate setup.
+Run `python3 verify.py` with Python 3.10 or newer to check the tables and local links. It uses only the standard library.
+
+These results cover December 2026. The public files include measurements and settings. Repeating the runs requires a separate inference setup. We keep raw conversations, generated patches, credentials, host configuration and internal launchers private.

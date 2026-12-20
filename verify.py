@@ -60,11 +60,32 @@ def check_repairs():
         check(sum(r["process_ok"] == "True" for r in pair) == int(row[4][0]), row[0])
 
 
+def elapsed(value):
+    minutes, seconds = divmod(round(float(value)), 60)
+    return f"{minutes}m {seconds:02d}s" if minutes else f"{seconds}s"
+
+
 def check_openbot():
     runs = records("openbot-eval/runs.csv")
     depth = records("openbot-eval/depth.csv")
     scores = table("openbot-eval/README.md", "| Area | Maximum")
-    check(len(runs) == 4 and len(scores) == 8, "Openbot run or category count")
+    columns = {"Inkling": "inkling-2", "Qwen4 Vulkan": "qwen-long",
+               "Local Glimmer": "glimmer-long", "Hosted Glimmer": "stencil-long",
+               "Qwen4 Radiance": "radiance-long"}
+    header = next(line for line in (ROOT / "openbot-eval/README.md").read_text().splitlines()
+                  if line.startswith("| Area | Maximum"))
+    check(header.strip("| ").split(" | ")[2:] == list(columns), "Openbot score columns")
+    check([run["run"] for run in runs] == list(columns.values()), "Openbot run order")
+    check(len(scores) == 8, "Openbot category count")
+    summary = table("openbot-eval/README.md", "| Submission | Review")
+    labels = ["Inkling 2 Mini on Nib", "Qwen4 on Vulkan", "Glimmer 1.5 30B on Radeon",
+              "Glimmer 1.5 via Stencil", "Qwen4 on Radiance"]
+    by_label = {row[0]: row[1:] for row in summary}
+    check(len(summary) == len(runs) and set(by_label) == set(labels), "Openbot summary")
+    for label, run in zip(labels, runs):
+        check(by_label[label][:5] == [run["score"] + "/100", elapsed(run["agent_s"]),
+                                      run["decode_ts"] or "—", run["wall_output_ts"],
+                                      f"{int(run['generated']):,}"], label)
     check(sum(int(row[1]) for row in scores[:-1]) == 100, "rubric")
     for index, run in enumerate(runs, 2):
         name = run["run"]
@@ -81,13 +102,10 @@ def check_openbot():
 
 
 def check_guide():
-    def elapsed(value):
-        minutes, seconds = divmod(round(float(value)), 60)
-        return f"{minutes}m {seconds:02d}s" if minutes else f"{seconds}s"
-
     runs = {row["run"]: row for row in records("openbot-eval/runs.csv")}
     names = {"Local Glimmer": "glimmer-long", "Hosted Glimmer via Stencil": "stencil-long",
-             "Qwen4": "qwen-long", "Inkling on Nib": "inkling-2"}
+             "Qwen4 on Vulkan": "qwen-long", "Qwen4 on Radiance": "radiance-long",
+             "Inkling on Nib": "inkling-2"}
     rows = table("GUIDE.md", "| Deployment | First edit")
     check({row[0] for row in rows} == names.keys(), "guide deployments")
     for name, *cells in rows:
@@ -113,4 +131,4 @@ if __name__ == "__main__":
     check_repairs()
     check_openbot()
     check_guide()
-    print("Checked local links, guide tables, 126 records, 20 repair pairs and 4 Openbot scores.")
+    print("Checked local links, guide tables, 126 records, 20 repair pairs and 5 Openbot scores.")

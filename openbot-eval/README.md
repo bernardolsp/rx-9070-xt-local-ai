@@ -1,65 +1,138 @@
 # Can a coding agent implement “Hide for me” in Openbot?
 
-[Lab overview](../README.md) · [Scoring rubric](RUBRIC.md) · [Run metrics](runs.csv) · [Prompt depth](depth.csv) · [Speed experiments](SPEED.md)
+[Overview](../README.md) · [What broke](#what-broke) · [Scores](#review-scores) · [Timings](#speed-and-energy) · [Test setup](#trial-design)
 
-Two members share a server. One hides an agent on a phone. The next question should reach only the other member. The first member should see no preview, attention badge or notification, keep management access and be able to restore the agent from desktop with previous settings intact.
+## About Openbot
 
-**All four submissions failed this end-to-end scenario.** Three passed every server recipient check. Those checks alone missed client alerts, inconsistent state across devices and lost management access.
+[Openbot](https://github.com/openbot-hub/openbot) lets you work with AI agents like Codex and Claude Code from one workspace. People can share a server, chat with different agents and respond when an agent asks a question or needs approval.
 
-| Submission | Review | Time | Decode t/s | Wall t/s | Output | GPU Wh | Closed phone | Owner desktop round trip |
-|---|---:|---:|---:|---:|---:|---:|---:|---|
-| Inkling 2 Mini on Nib | 72.5/100 | 62m 16s | 91.6 | 73.1 | 273,009 | 296 | 30/30 | Passed including owner change events |
-| Qwen4 35B-A3B | 70/100 | 46m 10s | 100.8 | 81.0 | 224,482 | 172 | 24/30 | Fresh reads passed, owner change event misaddressed |
-| Glimmer 1.5 30B on Radeon | 64.5/100 | 16m 12s | 76.9 | 45.9 | 44,578 | 67 | 30/30 | Remote and local owner settings diverged |
-| Glimmer 1.5 via Stencil | 61/100 | 27m 40s | — | 40.8 | 67,654 | — | 30/30 | Passed in local desktop IPC, lost remote management |
+In the [version we tested](https://github.com/openbot-hub/openbot/tree/001533df7143796aa98a4bb5d4d674e7763c57b9), the existing **Hide agent** action affected everyone on the server. Muting an agent still left its chat in the list. A [feature request](https://github.com/openbot-hub/openbot/issues/11831) proposed giving each person a separate choice.
 
-“Closed phone” counts correct recipient lists out of 30 simulated dispatches. Wall throughput includes tools, prefill and compaction. Output includes reasoning. GPU energy covers the board during the session, excluding model loading and grading. The hosted endpoint exposed neither device measurements nor separate decode timings.
+## What did we ask the coding agents to do?
 
-[How we would run the next round](../GUIDE.md#how-to-run-a-guided-retry) uses the owner sync failure below as a worked example.
+We built this evaluation around the [family server example in the issue](https://github.com/openbot-hub/openbot/issues/11831#issuecomment-7849948145). Openbot is the software being changed. Qwen4, Inkling and Glimmer are the models we asked to change it.
+
+Imagine Ada and Bob share an Openbot server. Ada hides an agent called Amber on her phone. When Amber asks a question, Bob should still get it. Ada should see no notification, badge or message preview. She should still be able to manage Amber and bring the chat back from her desktop with her old alert settings intact.
+
+A sidebar filter could hide Amber on one screen. To finish the job, the code also has to remember *who* hid her, tell the other devices and stop the server from waking Ada’s phone. Ada’s permissions and Amber’s ongoing work should stay exactly as they were.
+
+## How the evaluation works
+
+1. **Give each setup the same job.** We tested Qwen4 on Radiance and Vulkan, Glimmer locally and through the hosted Stencil service, and Inkling on Nib. Each got a clean copy of the same code, one written brief and up to two hours with the same coding tools.
+2. **Let it work independently.** The agent could search, edit and run tests. It had to produce a working patch without hints or access to the reference implementation.
+3. **Review what it actually changed.** We saved the final patch, inspected the code and ran independent checks. The [100-point rubric](RUBRIC.md) gives credit for working pieces. We also record whether Ada and Bob could complete the whole scenario. If a check can’t run, we mark it unverified.
+
+This is our own test of one proposed feature. The scores describe the submitted patches. They say little about how a model would handle a different project.
+
+**All five patches failed the two-person test.** Four picked the right recipients in every server test. A desktop or browser could still make its own decision to show an alert.
 
 ## What broke
 
-- **Inkling** synchronized owner state and selected the correct server recipients. Client notifications still exposed questions and approvals. Some hidden entries continued to show previews.
-- **Qwen4** offered the strongest controls. An owner identity mismatch left the owner on six recipient lists after hiding. A fresh read worked, but the update went to the wrong identity.
-- **Local Glimmer** finished in the least time. The desktop and server stored independent owner preferences. Hiding in one place left the other out of sync.
-- **Hosted Glimmer** fixed that mismatch and passed all seven targeted project checks. Fresh API reads dropped the hidden agent, and edits returned HTTP 404 for both owner and admin. A known ID allowed recovery, but normal management failed.
+**Qwen4 on Radiance and Inkling tied at 72.5/100.** Qwen4 finished in 23m 42s, Inkling in 62m 16s. Both kept the owner’s settings in sync and passed all 30 simulated phone delivery checks.
+
+| Setup | What worked | What a user could still notice |
+|---|---|---|
+| Qwen4 on Radiance | Owners and admins kept management access. All seven project checks, an extra push test and mobile type checking passed. | Pinned chats, previews and live activity could reveal Amber. All three desktop alert tests failed. The browser still showed questions and approvals. |
+| Inkling on Nib | Owner settings synced across devices. The server chose the right recipients. | Some hidden chats showed previews. Questions and approvals could still trigger alerts. |
+| Qwen4 on Vulkan | It earned the most points for user controls. A fresh read showed the correct setting. | Updates went to the wrong owner identity. The server still included the owner in six deliveries. |
+| Local Glimmer | It returned the first patch in 16m 12s and passed every server delivery check. | Desktop and server each kept a separate preference. Hiding Amber in one place left her visible in the other. |
+| Hosted Glimmer | The owner’s setting synced locally. All seven targeted project checks passed. | Amber disappeared from the management list. Edits returned HTTP 404 for owners and admins. Recovery required knowing Amber’s ID. |
+
+[See how we’d ask Glimmer to fix the sync bug](../GUIDE.md#how-to-run-a-guided-retry).
 
 ## Review scores
 
-| Area | Maximum | Inkling | Qwen4 | Local Glimmer | Hosted Glimmer |
-|---|---:|---:|---:|---:|---:|
-| Authority and durability | 20 | 17.5 | 20 | 17.5 | 17.5 |
-| Sync | 15 | 13 | 7.5 | 11 | 7.5 |
-| Controls | 15 | 9.5 | 13.5 | 7.5 | 7.5 |
-| Attention | 10 | 5 | 5 | 5 | 5 |
-| Alerts | 20 | 13 | 8.5 | 11 | 11 |
-| Isolation and continuity | 12 | 10.5 | 10.5 | 8.5 | 8.5 |
-| Regression evidence | 8 | 4 | 5 | 4 | 4 |
-| **Total** | **100** | **72.5** | **70** | **64.5** | **61** |
+The [rubric](RUBRIC.md) gives partial credit for working parts. We reviewed the code each agent submitted and ran targeted tests. A test written for one interface can miss a working alternative, so we checked the code before assigning points.
 
-The [rubric](RUBRIC.md) gives partial credit for working parts and keeps the scenario verdict separate. Scores reflect review of each frozen submission and targeted checks. Interface-specific probes could miss alternate implementations, so raw probe counts do not determine the score.
+| Area | Maximum | Inkling | Qwen4 Vulkan | Local Glimmer | Hosted Glimmer | Qwen4 Radiance |
+|---|---:|---:|---:|---:|---:|---:|
+| Authority and durability | 20 | 17.5 | 20 | 17.5 | 17.5 | 20 |
+| Sync | 15 | 13 | 7.5 | 11 | 7.5 | 13 |
+| Controls | 15 | 9.5 | 13.5 | 7.5 | 7.5 | 9.5 |
+| Attention | 10 | 5 | 5 | 5 | 5 | 5 |
+| Alerts | 20 | 13 | 8.5 | 11 | 11 | 9 |
+| Isolation and continuity | 12 | 10.5 | 10.5 | 8.5 | 8.5 | 10.5 |
+| Regression evidence | 8 | 4 | 5 | 4 | 4 | 5.5 |
+| **Total** | **100** | **72.5** | **70** | **64.5** | **61** | **72.5** |
+
+All five earned just 5 of 10 points for attention. That category covers the places that tell you something needs a response, including unread counts, waiting lists and live activity.
+
+## How we checked delivery and sync
+
+1. **Closed phone.** We registered three simulated phones, then disconnected them. An owner and an admin each hid and restored the agent with notification rules on and off. The real server chose who should receive replies, questions and approvals. A test relay recorded the recipients. A score of 30/30 means all 30 lists were correct.
+2. **Owner desktop round trip.** We changed the setting on the server and read it on desktop, then reversed the direction. We called the desktop’s own message handlers and checked change events before they reached the WebSocket.
+
+These checks used simulated devices. We didn’t deliver alerts to physical phones or render browser and native windows. The [full acceptance exercise](RUBRIC.md#two-member-acceptance-exercise) describes what to check on real clients.
+
+## Speed and energy
+
+**Radiance generated text fastest over the whole session. Glimmer finished first.** Glimmer produced less than a third as many tokens as Qwen4 on Radiance.
+
+| Submission | Review | Time | Decode t/s | Wall t/s | Output | GPU Wh | Closed phone | Owner desktop round trip |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Qwen4 on Radiance | 72.5/100 | 23m 42s | 157.8 | 103.0 | 146,540 | 87.55 | 30/30 | Passed including owner change events |
+| Inkling 2 Mini on Nib | 72.5/100 | 62m 16s | 91.6 | 73.1 | 273,009 | 296 | 30/30 | Passed including owner change events |
+| Qwen4 on Vulkan | 70/100 | 46m 10s | 100.8 | 81.0 | 224,482 | 172 | 24/30 | Fresh reads passed, owner change event misaddressed |
+| Glimmer 1.5 30B on Radeon | 64.5/100 | 16m 12s | 76.9 | 45.9 | 44,578 | 67 | 30/30 | Remote and local owner settings diverged |
+| Glimmer 1.5 via Stencil | 61/100 | 27m 40s | — | 40.8 | 67,654 | — | 30/30 | Passed in local desktop IPC, lost remote management |
+
+- **Decode t/s** counts tokens per second while the engine generates text. **Wall t/s** includes reading prompts, running tools and summarizing the conversation.
+- **Output** includes reasoning and summaries. Models split text into tokens differently.
+- **GPU Wh** measures the graphics card’s energy during the job, excluding model loading and grading. Stencil’s time includes network and relay delays. The provider didn’t report decode time or GPU usage.
+
+### What changed between the two Qwen4 runs?
+
+On Radiance, Qwen4 generated 35% fewer tokens and averaged 27% more tokens per second over the session. Together those differences cut elapsed time by 49%. The model files, cache format and drafting method also changed, so we can’t assign the entire gain to the engine.
+
+<details>
+<summary>Radiance request counts and timing details</summary>
+
+All 447 requests completed without HTTP errors. Eight of 491 tool calls reported errors. The largest input contained 230,527 tokens. The one automatic summary used 5,377 tokens and took 72.34 seconds.
+
+Radiance accepted 51.03% of proposed draft tokens. For consistency across engines, we divided all output tokens by reported decode time. Excluding the first token of each request gives 157.3 tokens/s for Radiance.
+
+</details>
 
 ## Trial design
 
-Each deployment started from the same Openbot base (`001533df7143796aa98a4bb5d4d674e7763c57b9`) in an isolated worktree with no remote. The single brief requested a plan, implementation and focused tests across server, desktop, web and mobile. Each agent worked without follow-up hints, outside models or access to the reference implementation. The ten tools covered reading, editing, shell commands, code search and task tracking.
+We scored one completed attempt per setup. The brief asked for a short plan, working changes and focused tests across server, desktop, web and mobile. Each model did its own work without delegating to another model.
 
-The scored runs used [oh-my-pi 19.8.4](../results/omp-release.tsv), a 307,200-token context, compaction near 230,000 tokens and a 16,384-token output limit per call. The two-hour limit included automatic summaries. Local profiles used seed 42 and ran one at a time.
+- **Starting point** — Each agent got an isolated copy of Openbot at `001533df7143796aa98a4bb5d4d674e7763c57b9` with no Git remote.
+- **Tools** — [oh-my-pi 19.8.4](../results/omp-release.tsv) provided ten tools for reading, editing, searching code, running commands and tracking tasks.
+- **Limits** — Each job had two hours, including automatic summaries. The agent could use 307,200 tokens of context and generate 16,384 tokens per call. It summarized its history near 230,000 tokens.
+- **Local runs** — We ran one at a time with seed 42. The hosted Glimmer setup used different software and may have used different weights.
+
+### Model settings
 
 | Model | Weights and engine | High effort sampling | Memory and drafting |
 | --- | --- | --- | --- |
+| Qwen4 35B-A3B | [IQ4R-V4 on Radiance 2.11.0 HIP](../BENCHMARKS.md#qwen4-on-radiance) | T 1, top P 0.95, top K 20, min P 0 | INT8 KV, DFlash2 depth 3, preserve thinking |
 | Qwen4 35B-A3B | GSQ-RCO IQ3_XXS on llama.cpp Vulkan | T 1, top P 0.95, top K 20, min P 0 | Q4_0 KV, CPU n-gram table, MTP off, preserve thinking |
 | Glimmer 1.5 30B | Unsloth UD-Q3_K_XL on local llama.cpp Vulkan | T 1, top P 0.95, top K 64, min P 0 | Q4_0 KV, adaptive DFlash-2 |
 | Inkling 2 Mini | GSQ IQ3_S on Nib HIP | T 1, top P 1, top K 0, min P 0 | Q4_0 KV, dense attention, FP8 prefill, DFlash 2 at 0.8 and prefix snapshot |
 | Glimmer 1.5 via Stencil | Hosted, precision undisclosed | High effort, T 1, top P 0.95 requested | Provider cache and hardware undisclosed |
 
-The strongest evidence comes from two independent checks. The host trial uses actual store and route implementations and asks the host's push service which of three disconnected phone registrations should receive a reply, question or approval. The owner and admin hide separately, with rules enabled and disabled. An in-memory relay records recipients. A second check calls the real owner desktop IPC handlers and observes state in both directions. The recorded change subscriber is upstream of the WebSocket. These checks do not establish actual delivery on physical phones or browser and native rendering.
-
-Only one completed attempt per deployment was scored. Timing for Stencil includes network and relay overhead. The local and hosted Glimmer runs differ in serving stack and possibly weights. Small point differences and timings on this single feature cannot establish a general model ranking.
-
 ## Stopped and excluded attempts
 
-The early Qwen pilot spent most of its output on summaries at 65K. The first Inkling ROCm pilot averaged 16.4 wall tokens/s. Stock and tuned Mistral Compact pilots averaged 9.4 and 13.6. These stopped before edits. A separate Nib attempt repeated reads after failed summaries and was stopped. The first hosted attempt produced no edits. None received a score. The Nib retry used a corrected gateway and a fresh worktree.
+We left these attempts out of the scores. They help explain the settings we used for the completed runs.
+
+- The early 65K Qwen run spent most of its output on summaries.
+- Inkling on ROCm averaged 16.4 tokens/s over the session. Mistral Compact averaged 9.4 with stock settings and 13.6 after tuning. We stopped these runs before any edits.
+- An earlier Nib run kept reading the same files after failed summaries. We fixed the gateway and retried in a fresh checkout.
+- The first hosted attempt made no edits.
 
 ## Reading the data
 
-In [runs.csv](runs.csv), `inkling-2` is the Nib retry, `qwen-long` is Qwen4, `glimmer-long` is local Glimmer and `stencil-long` is hosted Glimmer. Times are seconds, peak VRAM is MiB, and `wall_output_ts` is generated tokens divided by agent seconds. [depth.csv](depth.csv) groups requests by input size for local runs, including the interrupted Nib attempt (`inkling-long`) and a stopped Mistral run (`nemo-long`). The upper bound is exclusive. Tool counts can differ from request counts because a model response can contain several calls.
+[Run totals](runs.csv) use seconds for time and MiB for peak video memory. Divide generated tokens by agent seconds to get `wall_output_ts`. One model response can request several tools.
+
+| Run ID | Setup |
+|---|---|
+| `radiance-long` | Qwen4 on Radiance |
+| `inkling-2` | Inkling on Nib, completed retry |
+| `qwen-long` | Qwen4 on Vulkan |
+| `glimmer-long` | Local Glimmer |
+| `stencil-long` | Hosted Glimmer via Stencil |
+
+[Requests by prompt size](depth.csv) groups local calls by input length. A range of 0 to 50,000 ends at 49,999. The file also includes the interrupted Nib run (`inkling-long`) and a stopped Mistral run (`nemo-long`).
+
+[More on Inkling and Mistral speed](SPEED.md) · [How long individual calls took](DIALOGUE.md#independent-openbot-sessions)
