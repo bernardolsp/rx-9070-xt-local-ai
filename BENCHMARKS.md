@@ -237,6 +237,9 @@ Radiance (v2.11.0) is a standalone Linux HIP engine for AMD RDNA4 (`gfx1201`) an
 
 At 400,090 input tokens, Radiance reached the first token in 67.24 s and found two of three labels. Strata needed about 141 s and returned an empty list twice. Use a search tool to make sure that exact identifiers are right.
 
+We run a patched 2.11.0 build with the two chain-room decode switches from [issue #1481](https://codeberg.org/StillDeadcode/radiance/issues/1481). On this card they raise decode by 15.0% on code and 15.4% on prose with prefill unchanged; see [the model page](models/qwen4-35b-a3b/radiance-iq4r-v4.md#decode-switches-on-2.11.0).
+
+
 | Input tokens | Capacity | Radiance prefill t/s | Radiance first token | Strata first token | Radiance labels | Strata labels |
 |---:|---:|---:|---:|---:|---:|---:|
 | 36,864 | 65,536 | 8,874 | 4.16 s | 11.45 s | 1/1 | 1/1 |

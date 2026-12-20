@@ -8,6 +8,19 @@ Radiance (v2.11.0, on [Codeberg](https://codeberg.org/StillDeadcode/radiance)) i
 
 We tested `rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4` (`qwen4-35b-a3b-iq4r-v4-df2.rad`, 43.49 GB), which bundles Qwen4-35B-A3B in IQ4R-V4 quantization with a DFlash2 speculative drafter (draft depth 3). Our configuration uses INT8 KV cache, tiered experts with a 12 GiB host RAM pool, a disk-backed n-gram table, 32 checkpoint slots, 4,096-token batches, and 256 MiB of GPU headroom.
 
+## Decode switches on 2.11.0
+
+[Issue #1481](https://codeberg.org/StillDeadcode/radiance/issues/1481) reports that Radiance 2.11.0 decodes about 12% slower on `gfx1201` than 2.10.0 because chained launches set barrier bits under hard-coded occupancy caps. Two environment switches from commit `c5cfc059` in [Erik Andersen's fork](https://codeberg.org/ErikBAndersen/radiance) remove the caps: `RADIANCE_AQL_CHAIN_ROOM=0` and `RADIANCE_I8_CHAIN_ALL=1`. We built 2.11.0 from the tag with that patch and measured it in ten sandboxed servers on this card, with greedy 256-token decodes on a code prompt and a prose prompt and two 16,384-token prefill slices per server:
+
+| Build | Switches | Code decode t/s | Prose decode t/s | Prefill t/s | Code first token |
+| --- | --- | ---: | ---: | ---: | ---: |
+| stock 2.11.0 | none | 283.8 | 174.7 | 9,087 | 49.5 ms |
+| patched, switches off | none | 283.7 | 174.5 | 9,062 | 49.5 ms |
+| patched, `RADIANCE_AQL_CHAIN_ROOM=0` only | chain only | 297.0 | 183.2 | 9,047 | 48.6 ms |
+| patched, both switches | both | 326.3 | 201.6 | 9,071 | 48.4 ms |
+
+The pair gives +15.0% on code and +15.4% on prose decode with no prefill change. The patched build with switches off matches stock, greedy outputs were identical in every arm, and draft acceptance stayed at 81.3% on code and 34.7% on prose. Our service runs the patched build with both switches. A separate merged build with the [issue #1496](https://codeberg.org/StillDeadcode/radiance/issues/1496) tuning branch added 2.4% on code and 1.4% on prose over this build at a 2.6% prefill cost; we have not adopted it.
+
 ## Full Openbot result
 
 See [openbot-eval/README.md](../../openbot-eval/README.md).

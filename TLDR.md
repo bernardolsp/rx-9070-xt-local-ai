@@ -8,6 +8,7 @@ Goal: fast, reliable local coding agents on a single 16 GB GPU. One model runs a
 ```yaml
 recommended_model: Qwen4-35B-A3B
 recommended_engine: Radiance 2.11.0 (Linux HIP, RDNA4 gfx1201)
+switches: RADIANCE_AQL_CHAIN_ROOM=0 RADIANCE_I8_CHAIN_ALL=1 (patched build; +15% decode)
 weights: rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4 (qwen4-35b-a3b-iq4r-v4-df2.rad, 43.49 GB)
 draft: bundled DFlash2 (depth 3, 51.03% accepted on Openbot)
 memory: INT8 KV, expert_tiered, 12 GiB host pool, disk n-grams, 32 checkpoints, batch 4096, 256 MiB headroom
