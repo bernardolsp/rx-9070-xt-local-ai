@@ -80,8 +80,37 @@ def check_openbot():
             check(sum(int(row[field]) for row in buckets) == int(run[key]), (name, field))
 
 
+def check_guide():
+    def elapsed(value):
+        minutes, seconds = divmod(round(float(value)), 60)
+        return f"{minutes}m {seconds:02d}s" if minutes else f"{seconds}s"
+
+    runs = {row["run"]: row for row in records("openbot-eval/runs.csv")}
+    names = {"Local Glimmer": "glimmer-long", "Hosted Glimmer via Stencil": "stencil-long",
+             "Qwen4": "qwen-long", "Inkling on Nib": "inkling-2"}
+    rows = table("GUIDE.md", "| Deployment | First edit")
+    check({row[0] for row in rows} == names.keys(), "guide deployments")
+    for name, *cells in rows:
+        run = runs[names[name]]
+        check(cells == [elapsed(run["first_edit_call_s"]), elapsed(run["agent_s"]),
+                        f"{int(run['generated']):,}", run["compactions"], run["score"] + "/100"], name)
+
+    dialogue = table("openbot-eval/DIALOGUE.md", "| Profile | Hide")
+    text_times = {row[0]: row[5] for row in dialogue}
+    repairs = {row[0]: row for row in table("BENCHMARKS.md", "| Run | Profile | Capacity")}
+    efforts = table("GUIDE.md", "| Effort | Three text turns")
+    check(len(efforts) == 3, "guide effort levels")
+    for level, text, tools, output, energy in efforts:
+        label = level.strip("`")
+        pair = repairs[f"nib-{label}-1"]
+        check(text == text_times[f"Inkling {label} on Nib"] + " s", label)
+        check(tools == pair[10] + " s" and energy == pair[11] + " Wh", label)
+        check(output == f"{int(pair[6]):,}", label)
+
+
 if __name__ == "__main__":
     check_links()
     check_repairs()
     check_openbot()
-    print("Checked local links, 126 records, 20 repair pairs and 4 Openbot scores.")
+    check_guide()
+    print("Checked local links, guide tables, 126 records, 20 repair pairs and 4 Openbot scores.")

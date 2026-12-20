@@ -2,7 +2,13 @@
 
 What can one 16 GB GPU and 32 GB of system RAM handle? We measured inference speed, long-context recall and coding tasks ranging from a single Python function to a feature spanning a server and three clients.
 
-**The fastest agent on the full Openbot task finished in 16 minutes. None of the four submissions met the acceptance criteria.** The highest-scoring submission took just over an hour. Short tasks told a different story.
+## Which model would we use?
+
+**For repeated agentic coding rounds, start with local Glimmer 1.5 30B and a reviewer.** It produced the quickest full Openbot submission in 16m 12s. Inkling took 62m 16s and earned the highest score. Every submission missed part of the end-to-end scenario, so give the next round a specific failing check. We timed the initial attempts. The reviewer-guided retry is our recommendation for the next experiment.
+
+For **short edits in conversation**, Inkling on Nib with effort set to `none` was fastest. For **small fixes with comprehensive tests**, Qwen4 direct led, closely followed by Inkling at `low` effort with tools.
+
+[Read the practical guide](GUIDE.md) for the tested settings, a three-round example with a human or stronger model directing the work, and the tradeoffs behind each recommendation.
 
 ## Results at a glance
 

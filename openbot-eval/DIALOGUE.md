@@ -1,4 +1,4 @@
-# Three rounds of coding feedback
+# Three rounds of changing requirements
 
 The first message requests a Python function to choose notification recipients after personal hides, retaining order and suppressing duplicates. The second adds rules and event types. The third adds a legacy owner identifier, priority among conflicting settings and restore semantics. This deliberately isolates a problem the large repository trials exposed. It uses synthetic examples, no Openbot source and no reference code.
 
@@ -8,7 +8,7 @@ After each turn the isolated runner receives the submitted function and JSON arg
 
 The test measures whether the model preserves requirements as a user adds detail. The first three prompts give no grading feedback. The eight examples from the first turn recur on the next two turns. Report final correctness out of 30. The three rounds are dependent. One conversation cannot establish the benefit of prompting versus a single combined request, conversational preference, device behavior or repository-scale reasoning.
 
-One conversation per profile. Each answer replaces the prior function. Each test set includes the prior examples. The third score covers 30 unique cases. Times include prompt processing and reasoning. Startup and grading are separate.
+Each answer replaces the prior function. Times include prompt processing and reasoning. Startup and grading are separate. See the [practical guide](../GUIDE.md) for how we would use these results in a supervised workflow.
 
 | Profile | Hide | Rules | Owner | Seconds by turn | Total s | Output tokens | Load s | Extra fix |
 |---|---:|---:|---:|---|---:|---:|---:|---|

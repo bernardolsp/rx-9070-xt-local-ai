@@ -15,6 +15,8 @@ Two members share a server. One hides an agent on a phone. The next question sho
 
 “Closed phone” counts correct recipient lists out of 30 simulated dispatches. Wall throughput includes tools, prefill and compaction. Output includes reasoning. GPU energy covers the board during the session, excluding model loading and grading. The hosted endpoint exposed neither device measurements nor separate decode timings.
 
+[How we would run the next round](../GUIDE.md#how-to-run-a-guided-retry) uses the owner sync failure below as a worked example.
+
 ## What broke
 
 - **Inkling** synchronized owner state and selected the correct server recipients. Client notifications still exposed questions and approvals. Some hidden entries continued to show previews.
