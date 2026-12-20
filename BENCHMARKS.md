@@ -29,7 +29,7 @@ The [overview CSV](results/overview.csv) has 126 records. Some engine experiment
 
 ### oh-my-pi repository tasks
 
-**Qwen4 with thinking off finished both fixes in 27.63 s.** Inkling on Nib at low effort followed at 30.08 s. Both passed all 40 tests. See [why Cascade got credit for just one fix](openbot-eval/REPAIRS.md).
+**Inkling on Nib at low effort finished both fixes in 30.08 s.** Glimmer at low effort took 36.17 s. Both passed all 40 tests. The full table includes [earlier control runs](GUIDE.md#addendum). See [why Cascade got credit for just one fix](openbot-eval/REPAIRS.md).
 
 Each agent started with fresh copies of two broken projects. The invoice code already passed 7 of 18 hidden tests. The shuttle code passed 4 of 16. We counted a repair only if the agent changed the requested source, stayed in scope, ran the tests, passed every visible and hidden case and exited cleanly.
 

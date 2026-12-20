@@ -32,7 +32,7 @@ An experimental gateway reused 224,125 tokens on a synthetic follow-up and retur
 
 ## Interactive turns
 
-On [three revisions to one function](DIALOGUE.md), Inkling with effort set to `none` finished in **4.63 s**. Glimmer at low effort took 13.72 s and Qwen4 direct took 14.86 s. Qwen4 direct missed four initial cases, then recovered on the second turn. Every other setup passed each stage.
+On [three revisions to one function](DIALOGUE.md), Glimmer at low effort took **13.72 s**. Inkling at low effort took 30.10 s. Both passed every stage.
 
 At high effort, Qwen4 with multi-token prediction (MTP) finished first at 22.57 s, followed by Inkling at 59.71 s and Glimmer at 98.02 s. Only local models took part.
 
@@ -52,7 +52,7 @@ The [two smaller tasks](REPAIRS.md) cover invoice credits and shuttle boarding. 
 
 At high effort Inkling took 52% less time with Nib. Every one of the eleven follow-up prompts reused context. A different quantization, execution engine and context allocation contribute to the result. The earlier Openbot pilot's 16.4 agent t/s belongs to a different workload and should not be used as the denominator here.
 
-At low effort the same Nib deployment finished both in **30.08 s**, another 55% less time. Zero effort took 35.34 s with tools. The fastest local Qwen direct pair took 27.63 s. See [the repair table](REPAIRS.md).
+At low effort the same Nib deployment finished both in **30.08 s**, another 55% less time. See [the repair table](REPAIRS.md).
 
 Mistral Compact at 307K averaged 30.6 tokens/s over the job, just above our 30 tokens/s target for screening. The larger allocation leaves fewer slots for experts, and the agent generated more text, including 10,131 reasoning tokens. Generation took 385.27 s versus 32.41 s for prompt processing. The 65K profile is faster on short jobs.
 

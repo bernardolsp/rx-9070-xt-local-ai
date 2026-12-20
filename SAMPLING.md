@@ -2,7 +2,7 @@
 
 [Choosing a model](GUIDE.md) · [Sampling settings](#sampling-settings) · [Glimmer example](#glimmer-request-example) · [Strata example](#nemochonk-through-strata)
 
-**Choose the reasoning setting by how you’ll check the answer.** For a feature that spans several apps, we’d keep Qwen4 thinking at high effort. For a narrow fix you can verify immediately, [Qwen4 direct is worth a try](GUIDE.md#why-we-sometimes-turn-thinking-off). We measured those repairs on Vulkan. We haven’t repeated them on Radiance.
+**Keep thinking enabled for coding.** Start Qwen4 at high effort. For short tasks, [compare low and high effort](GUIDE.md#choosing-a-reasoning-level) using elapsed time and test results. Low effort finished sooner on Inkling, while high effort finished sooner on Qwen4 with Vulkan.
 
 **For Glimmer with a tight output budget, start at low effort.** In our [Python tests](BENCHMARKS.md#python-coding-checks), Glimmer solved both harder problems within 1,792 tokens each. At high effort with [4,096 tokens](BENCHMARKS.md#coding-with-a-larger-output-budget), the Meta version ran out of room on one problem and Unsloth ran out on both.
 
@@ -40,7 +40,6 @@ Use the template that came with the model file. The [Glimmer request](#glimmer-r
 |---|---:|---:|---:|---:|---|
 | [Meta Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa/GETTING_STARTED.md#recommended-sampling-settings) | 1 | 0.95 | 64 | 0* | `reasoning_effort: high` |
 | [Qwen4 35B A3B, thinking](https://huggingface.co/Qwen/Qwen4-35B-A3B#thinking-control) | 1 | 0.95 | 20 | 0 | `reasoning_effort: high`, `preserve_thinking: true` |
-| [Qwen4, direct answers](https://huggingface.co/Qwen/Qwen4-35B-A3B#best-practices) | 0.7 | 0.80 | 20 | 0 | `enable_thinking: false`, **presence penalty 1.5** |
 | [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini/blob/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c/generation_config.json) | 1 | 1† | 0† | 0† | `reasoning_effort: high` |
 | [Mistral NemoChonk Nano 95B-A7B Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) | 1 | 1 | 0* | 0.005 | `reasoning_effort: high` |
 | [NVIDIA Nemotron Labs Cascade 3 30B-A3B](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B#vllm-setup) | 1 | 0.95 | 0 | 0* | `enable_thinking: true`, `truncate_history_thinking: false` |
@@ -104,9 +103,9 @@ For Glimmer on llama.cpp, put `reasoning_effort` inside `chat_template_kwargs`. 
 ### Differences between templates
 
 - **Glimmer.** [Meta’s template](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa/chat_template.jinja) supports low, medium, high and xhigh, defaulting to xhigh. It renders strengths 8, 32, 256 and 512 respectively. Set the output limit separately. Avoid hardcoding effort in the system message. There is no dedicated off mode.
-- **Qwen4.** Use low for speed, high by default, xhigh for demanding tasks or off for direct instruction following. The [compatibility template](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/c93e56b88723044caa5fb44d752795e41f7a0cc8/tokenizer-compat/chat_template.jinja) rejected low together with disabled thinking in the lab. Keep one consistent control. [Qwen cautions](https://huggingface.co/Qwen/Qwen4-35B-A3B#qwen4-tokenizer) that its reference tokenizer can assign different IDs to the same rendered text.
+- **Qwen4.** We used high effort on Openbot. The [compatibility template](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/c93e56b88723044caa5fb44d752795e41f7a0cc8/tokenizer-compat/chat_template.jinja) supports low and high effort. [Qwen cautions](https://huggingface.co/Qwen/Qwen4-35B-A3B#qwen4-tokenizer) that its reference tokenizer can assign different IDs to the same rendered text.
 - **Inkling.** Its [template](https://huggingface.co/thinkingmachines/Inkling-2-Mini/blob/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c/chat_template.jinja) maps low to 0.2, medium to 0.7 and high to 0.9 by default. Numeric values span 0 to 0.99. [Thinking Machines](https://huggingface.co/thinkingmachines/Inkling-2-Mini) warns that minimum effort can still produce reasoning.
 - **NemoChonk.** Use low for simple work, high by default and max for difficult multi-step tasks. The [llama.cpp reference](https://github.com/ggml-org/llama.cpp/blob/b13521/models/templates/mistralai-NemoChonk.jinja) and the tested Unsloth GGUF have different template hashes. Both put `reasoning_effort` in `[MODEL_SETTINGS]` and accept the same three levels.
-- **Cascade 3.** The [ChatML template](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B#chat-template) uses a boolean switch. Set it to false for instruct mode. Leave thinking enabled for agents. The [GGUF author](https://huggingface.co/Jpluethe/Nemotron-Labs-Cascade-3-30B-A3B-GGUF) observed a missed automatic tool call in instruct mode.
+- **Cascade 3.** The [ChatML template](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B#chat-template) uses a boolean switch. Leave thinking enabled for agents. The [GGUF author](https://huggingface.co/Jpluethe/Nemotron-Labs-Cascade-3-30B-A3B-GGUF) observed a missed automatic tool call in instruct mode.
 
 The GGUF fingerprints match the publisher templates for all five Glimmer targets and the three Inkling targets. Qwen4 matches the compatibility template after normalizing line endings. A matching template can still produce a tool call the client can’t parse.

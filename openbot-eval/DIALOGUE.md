@@ -2,7 +2,7 @@
 
 [Choosing a model](../GUIDE.md) · [Openbot results](README.md)
 
-**Inkling on Nib took 4.63 seconds for all three replies** with effort set to `none`. It passed every check. Qwen4 with thinking off missed four cases on the first turn and recovered on the next, without seeing the test results.
+**Glimmer at low effort passed all three turns in 13.72 seconds.** Among the high-effort runs, Qwen4 on Vulkan finished first in 22.57 seconds.
 
 We asked each model to write a Python function that decides who should get a notification. Each message added a requirement.
 
@@ -24,7 +24,7 @@ The first three score columns show passing cases. The final 30 include the earli
 | Qwen4 high with MTP | 8/8 | 18/18 | 30/30 | 7.61 / 8.05 / 6.92 | 22.57 | 3,098 | 5.97 | — |
 | Inkling high on Nib | 8/8 | 18/18 | 30/30 | 4.55 / 23.33 / 31.83 | 59.71 | 7,758 | 9.81 | — |
 
-The fastest high-effort run was Qwen4 with multi-token prediction (MTP) at 22.57 seconds. Each setup saw its own previous answers, so these are three steps in one conversation. We didn’t compare that conversation with a single prompt containing every requirement.
+Qwen4 used multi-token prediction (MTP) at high effort. The [guide addendum](../GUIDE.md#addendum) covers the two historical controls. Each setup saw its own previous answers, so these are three steps in one conversation. We didn’t compare that conversation with a single prompt containing every requirement.
 
 <details>
 <summary>Prompts, grading and timing</summary>

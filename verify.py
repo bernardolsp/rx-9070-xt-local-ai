@@ -117,8 +117,7 @@ def check_guide():
     text_times = {row[0]: row[5] for row in dialogue}
     repairs = {row[0]: row for row in table("BENCHMARKS.md", "| Run | Profile | Capacity")}
     qwen = table("GUIDE.md", "| Qwen4 on Vulkan | Both repairs")
-    profiles = {"Thinking off": "qwen-direct-r1", "Low effort": "qwen-code-r1",
-                "High effort": "qwen-high-r1"}
+    profiles = {"Low effort": "qwen-code-r1", "High effort": "qwen-high-r1"}
     check([row[0] for row in qwen] == list(profiles), "Qwen4 repair settings")
     for setting, seconds, output, decode, energy in qwen:
         pair = repairs[profiles[setting]]
@@ -127,7 +126,7 @@ def check_guide():
         check(energy == pair[11] + " Wh", setting)
 
     efforts = table("GUIDE.md", "| Effort | Three text turns")
-    check(len(efforts) == 3, "guide effort levels")
+    check([row[0] for row in efforts] == ["`low`", "`high`"], "guide effort levels")
     for level, text, tools, output, energy in efforts:
         label = level.strip("`")
         pair = repairs[f"nib-{label}-1"]

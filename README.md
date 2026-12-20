@@ -16,14 +16,14 @@ Four patches picked the right people to notify in every server test. **None got 
 
 ## Which model would we use?
 
+**Keep thinking enabled.** We’d start with Qwen4 on Radiance at high effort for feature work. For shorter tasks, [compare low and high effort](GUIDE.md#choosing-a-reasoning-level) on the kind of work you do.
+
 | If you want to… | We’d start with | What happened here |
 |---|---|---|
 | Hand off a feature across several apps | [Qwen4 on Radiance, high effort](openbot-eval/README.md#what-broke) | It tied Inkling at 72.5/100 and finished in 23m 42s. Inkling took 62m 16s. |
 | Get a first patch back quickly | [Local Glimmer 1.5 30B](GUIDE.md#how-to-run-a-guided-retry) | It finished first in 16m 12s and scored 64.5/100. The desktop and server disagreed about what was hidden. |
-| Refine a function in chat | [Inkling 2 Mini on Nib](openbot-eval/DIALOGUE.md) | With reasoning effort set to `none`, it passed all three rounds in 4.63 seconds total. |
-| Fix a small bug with good tests | [Qwen4 on Vulkan, thinking off](GUIDE.md#why-we-sometimes-turn-thinking-off) | It fixed two repositories in 27.63 seconds. Inkling at low effort took 30.08 seconds. Both passed all 40 checks. |
-
-**When would we turn thinking off?** For a narrow fix with a failing test and a clear expected result. On the two repairs, Qwen4 direct passed the same checks as high effort in less than half the time. On a separate chat task it missed half the first round’s cases. [See the tradeoff and when we’d choose Inkling or Glimmer](GUIDE.md#why-we-sometimes-turn-thinking-off).
+| Refine a function in chat | [Glimmer, low effort](openbot-eval/DIALOGUE.md) | It passed all three rounds in 13.72 seconds total. |
+| Fix a small bug with tools | [Inkling on Nib, low effort](openbot-eval/REPAIRS.md) | It fixed two repositories in 30.08 seconds and passed all 40 checks. |
 
 Radiance and Nib are the programs that run the models. Changing the program can also mean changing how the model is compressed and how it generates text. Four Openbot runs used this PC. The fifth used a hosted model for comparison. We haven’t timed how long a reviewer would need to get each patch ready to merge.
 
