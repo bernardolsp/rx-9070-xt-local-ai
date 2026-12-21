@@ -1,8 +1,19 @@
 # Coding on a single Radeon RX 9070 XT
 
-We tested coding models on one 16 GB graphics card (Radeon RX 9070 XT) and 32 GB of RAM. The tests cover small Python fixes, long log lookups, and a feature across server, desktop, browser, and phone clients.
+Local coding and DevOps/SRE benchmarks on **one 16 GB Radeon RX 9070 XT (`gfx1201`) + Ryzen 5 7600X + 32 GB DDR5-6000** (Ubuntu 26.04.1, one model active at a time).
 
-Links: [agent TL;DR](TLDR.md), [per-model results](models/README.md), [choosing a setup](GUIDE.md), [Openbot results](openbot-eval/README.md), and [benchmark tables](BENCHMARKS.md).
+## TL;DR — Best-Effort Runs
+
+| Model & Engine | Best Effort / Cap | Context | Decode t/s | Prefill t/s | [Coding + Infra (`infra-code-v1`)](models/infra-code-bench.md) | Headline Benchmarks |
+|---|---|---:|---:|---:|---|---|
+| [**Glimmer 1.5 30B Uncensored IQ4R Turbo**](models/muse-glimmer-1.5-30b/radiance-iq4r.md) (Radiance HIP) | `low` / `4K` | 65K | **215.8–229.7** (435.5 @ 60K) | **1,045–1,123** | **99/100 in 43.6 s** (fastest overall) | Workday **8/8** (`168/168`) in **83.8 s** |
+| [**Glimmer 1.5 30B IQ4R Turbo**](models/muse-glimmer-1.5-30b/radiance-iq4r.md) (Radiance HIP) | `low` / `4K` · `high` / `16K` | 65K | **210.7–215.8** (435.5 @ 60K) | **1,045–1,123** | **99/100 in 49.0 s** · **100/100** (`high`, 250.6 s) | Workday **8/8** (`168/168`) in **85.2 s** |
+| [**NemoChonk-Nano-95B EXL3 `SC2.60bpw`**](models/nemochonk-nano-95b/exllamav3-rdna4.md) (ExLlamaV3 RDNA4) | `low` / `16K` | 128K–256K | **106.7–127.9** (139.6 peak) | **2,321** (39K) | **100/100 in 241.7 s** (**50/50** Infra) | **144/144** coding (61.7 s) · **108K** 3/3 · 0 swap |
+| [**Qwen4-35B-A3B IQ4R-V4**](models/qwen4-35b-a3b/radiance-iq4r-v4.md) (Radiance HIP) | `low` / `16K` | 307K–400K | **254.3** (271.5 short) | **8,435** (16K) | **99/100 in 96.3 s** (`2.2×` slower wall than Glimmer) | Openbot **72.5/100** (23m 42s) · **400K** in 67.2 s |
+
+> **Key rule on thinking budgets:** keep **Qwen4** and **NemoChonk** at `effort="low"` with a generous **`16K` output cap** (`max_tokens=16384`) — raising `effort="high"` regressed both (`99 → 78` and `100 → 90`) from overthinking past 16K tokens, while a tight `4K` cap clipped them (`89` and `80`). **Glimmer 1.5** is the only model that never clipped at `4K` and scaled cleanly from `low` (`99/100`) to `high` (`100/100`).
+
+Links: [agent TL;DR](TLDR.md), [Coding + Infra benchmark](models/infra-code-bench.md), [per-model results](models/README.md), [choosing a setup](GUIDE.md), [Openbot results](openbot-eval/README.md), and [benchmark tables](BENCHMARKS.md).
 
 ## What we prefer
 

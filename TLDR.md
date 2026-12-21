@@ -3,6 +3,15 @@
 Hardware: Ryzen 5 7600X, 32 GB DDR5-6000 (two 16 GB sticks), Radeon RX 9070 XT 16 GB (`gfx1201`), Ubuntu 26.04.1.
 Goal: fast, reliable local coding agents on a single 16 GB GPU. One model runs at a time.
 
+## Best-Effort Runs (Headline)
+
+| Model & Engine | Effort / Cap | Context | Decode t/s | Prefill t/s | `infra-code-v1` | Notes |
+|---|---|---:|---:|---:|---|---|
+| **Glimmer 1.5 Uncensored IQ4R Turbo** (Radiance) | `low` / `4K` | 65K | **215.8–229.7** (435.5 @ 60K) | **1,045–1,123** | **99/100 (43.6 s)** | Fastest interactive; Workday 8/8 in 83.8 s |
+| **Glimmer 1.5 Stock IQ4R Turbo** (Radiance) | `low` / `4K` · `high` / `16K` | 65K | **210.7–215.8** (435.5 @ 60K) | **1,045–1,123** | **99/100 (49.0 s)** · **100/100 (`high`)** | Workday 8/8 in 85.2 s; only model scaling at `high` |
+| **NemoChonk-Nano-95B EXL3 `SC2.60bpw`** (ExLlamaV3) | `low` / `16K` | 128K–256K | **106.7–127.9** (139.6 peak) | **2,321** (39K) | **100/100 (241.7 s)** | 50/50 Infra; 144/144 coding (61.7 s); 0 swap |
+| **Qwen4-35B-A3B IQ4R-V4** (Radiance) | `low` / `16K` | 307K–400K | **254.3** (271.5 short) | **8,435** (16K) | **99/100 (96.3 s)** | Openbot #1 (72.5/100, 23m 42s); 400K cold 67.2 s |
+
 ## Preferred setup
 
 ```yaml
