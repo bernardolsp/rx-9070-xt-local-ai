@@ -38,3 +38,24 @@ The reference oracle passes **100/100** checks offline and all 10 graders reject
 3. **Output cap vs reasoning effort cliff (critical configuration rule):**
    - Increasing only `max_tokens` (`4096 → 16384`) while keeping `effort="low"` lifted Qwen4 from `89 → 99/100` and NemoChonk from `80 → 100/100`, eliminating every `finish=length` truncation on `py_unified_patch` and `py_sre_triage`.
    - Raising `effort` to `"high"` **regressed both Qwen4 (`99 → 78`) and NemoChonk (`100 → 90`)** by overthinking past `16,384` tokens on `py_unified_patch` (Qwen4 also introduced a runtime error in `py_sre_triage` and mentioned `0.0.0.0/0` in a comment in `terraform_audit`). Only Glimmer 1.5 scaled cleanly from `low` (`99/100`) to `high` (`100/100`).
+
+## Native thinking-budget & provider-sampling follow-up (16K cap)
+
+We tested native engine thinking budgets (Radiance `thinking_token_budget` with PR `#1532` on Glimmer Turbo; TabbyAPI `reasoning_budget_tokens` + `reasoning_budget_message` on NemoChonk EXL3), Glimmer's `medium` effort (`strength=32`), and official provider sampling (`T=1.0`) vs greedy controls:
+
+| Arm | Model | Sampling | Effort / Budget | Total | Coding | Infra | Wall s | Tokens | Decode t/s |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|
+| **`glimmer-medium-t0`** | **Glimmer 1.5 Turbo** | `T=0` | **`medium` (`32`), none** | **100/100** | **50/50** | **50/50** | **83.9** | **16,293** | **206.6** |
+| **`glimmer-medium-provider`** | **Glimmer 1.5 Turbo** | Meta `T=1.0, p=.95, k=64` | `medium` (`32`), none | **99/100** | **50/50** | 49/50 | 102.8 | 17,494 | 179.0 |
+| **`glimmer-high-b2560`** | **Glimmer 1.5 Turbo** | `T=0` | `high` (`256`), `budget=2560` | **100/100** | **50/50** | **50/50** | 142.9 | 28,749 | 208.5 |
+| **`nemochonk-high-b6k`** | **NemoChonk 95B EXL3** | `T=0` | `high`, `budget=6144` + wrap-up | **100/100** | **50/50** | **50/50** | 309.2 | 36,848 | **126.9** |
+| **`nemochonk-high-provider-b8k`** | **NemoChonk 95B EXL3** | Mistral `T=1.0, p=1, min_p=.005` | `high`, `budget=8192` + wrap-up | **99/100** | **50/50** | 49/50 | 379.1 | 44,757 | 118.9 |
+| **`nemochonk-low-provider`** | **NemoChonk 95B EXL3** | Mistral `T=1.0, p=1, min_p=.005` | `low`, none | **99/100** | **50/50** | 49/50 | 246.6 | 28,995 | 121.5 |
+| `qwen4-high-b4k` | Qwen4-35B-A3B Radiance | `T=0` | `high`, `budget=4096` | 78/100 | 30/50 | 48/50 | 112.9 | 26,889 | 254.6 |
+| `qwen4-high-b10k` | Qwen4-35B-A3B Radiance | `T=0` | `high`, `budget=10240` | 78/100 | 30/50 | 48/50 | 131.9 | 33,438 | 256.3 |
+| `qwen4-high-provider-b10k` | Qwen4-35B-A3B Radiance | Qwen `T=1.0, p=.95, k=20` | `high`, `budget=10240` | 68/100 | 20/50 | 48/50 | 156.2 | 34,718 | 224.4 |
+
+### Takeaways
+1. **Choosing the right effort beats hard-capping:** Glimmer `medium` (`strength=32`, no hard cap) hit **`100/100` in `83.9 s`** — `3.0×` faster than unbounded `high` (`250.6 s`) and `1.7×` faster than PR `#1532` budget-capped `high` (`142.9 s`, `100/100`).
+2. **Soft wrap-up + hard close rescues `nemochonk-high`:** TabbyAPI's `reasoning_budget_tokens=6144` + `reasoning_budget_message` lifted `nemochonk-high` from `90/100` (`388.9 s`) to **`100/100` (`309.2 s`, `-20.5%` wall time)**, and `99/100` under official Mistral sampling (`budget=8192`). Uncapped `low` + `16K` cap (`241.7–246.6 s`, `99–100/100`) stays fastest overall.
+3. **Abrupt hard caps do not fix Qwen4 `high` on Radiance 2.11.0:** native `thinking_token_budget` trimmed tokens (`-27%` at 4K) without recovering accuracy (`78/100`, `68/100` sampled); use `low` + `16K` (`99/100` in `96.3 s`) or apply PR `#1578` (`RADIANCE_QSA_PAIR=0`).
