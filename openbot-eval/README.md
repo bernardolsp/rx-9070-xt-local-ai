@@ -127,6 +127,7 @@ We left these attempts out of the scores. They help explain the settings we used
 - An earlier Nib run kept reading the same files after failed summaries. We fixed the gateway and retried in a fresh checkout.
 - Inkling on Vulkan with split KV repeated two reads for its last 100 tool calls. We stopped it after 44m 39s with no patch. This loop started before a successful summary and persisted afterward.
 - The first hosted attempt made no edits.
+- **[NemoChonk Nano 95B on ExLlamaV3 RDNA4](../models/nemochonk-nano-95b/exllamav3-rdna4.md#openbot-autonomous-trial)** (`256K` Q4 KV, `SC2.60bpw`, `low` effort, `16K` cap) cleared the speed floor decisively — running 298 requests up to 196,918 tokens in **18m 10s** at **107.9 decode t/s (68.4 wall t/s, 65.49% MTP accept, 64.78 Wh, 0 MiB swap)** vs Strata's 13.6 wall t/s stall — and edited 44 files (`+1,094 / -109`). It stopped early at request 298 when TabbyAPI's Mistral streaming parser failed to parse tool-call arguments and returned `finish_reason="tool_calls"` with zero calls before the agent ran type checks. The frozen patch omits one `packages/contracts/package.json` export (`1/7` project checks; unscored), though a zero-credit read-only export mount passes all four existing E2E suites (`team`, `desktop`, `remote`, `mobile`); code review also found `GET /v1/agents` stripping personally hidden agents and an unmapped local-owner key.
 
 ## Reading the data
 
