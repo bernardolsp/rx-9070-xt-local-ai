@@ -6,8 +6,9 @@ Local coding and DevOps/SRE benchmarks on **one 16 GB Radeon RX 9070 XT (`gfx120
 
 | Model & Engine | Best Effort / Cap | Context | Decode t/s | Prefill t/s | [Coding + Infra (`infra-code-v1`)](models/infra-code-bench.md) | Headline Benchmarks |
 |---|---|---:|---:|---:|---|---|
-| [**Glimmer 1.5 30B Uncensored IQ4R Turbo**](models/muse-glimmer-1.5-30b/radiance-iq4r.md) (Radiance HIP) | `low` / `4K` | 65K | **215.8–229.7** (435.5 @ 60K) | **1,045–1,123** | **99/100 in 43.6 s** (fastest overall) | Workday **8/8** (`168/168`) in **83.8 s** |
-| [**Glimmer 1.5 30B IQ4R Turbo**](models/muse-glimmer-1.5-30b/radiance-iq4r.md) (Radiance HIP) | **`medium`** · `low` / `4K` | 65K | **206.6–215.8** (435.5 @ 60K) | **1,045–1,123** | **100/100 (`medium`, 83.9 s)** · 99/100 (`low`, 49.0 s) | Workday **8/8** (`168/168`) in **85.2 s** |
+| [**Glimmer 1.5 30B EXL3-KFC `3.35bpw`**](models/muse-glimmer-1.5-30b/exl3-256k.md) (ExLlamaV3 RDNA4) | **`medium`** · `low` | **256K** | **126.8–154.4** (269 peak) | **1,471** (120K) | **100/100 (`medium`)** · 99/100 (`low`) | **4/4 exact 120K & 245K Fieldpost** |
+| [**Glimmer 1.5 30B Abliterated `3.50bpw-KV8`**](models/muse-glimmer-1.5-30b/exl3-256k.md) (ExLlamaV3 RDNA4) | `low` · `medium` | **256K** | **134.5–152.8** (292 peak) | **1,467** (120K) | **99/100** (`65.5 s` @ `low`) | Workday **8/8** (`168/168`) · **0/6** refusals |
+| [**Glimmer 1.5 30B IQ4R Turbo**](models/muse-glimmer-1.5-30b/radiance-iq4r.md) (Radiance HIP, Stock/Uncens.) | **`medium`** · `low` / `4K` | 65K | **206.6–229.7** (435.5 @ 60K) | **1,045–1,123** | **100/100 (`medium`, 83.9 s)** · 99/100 (`43.6 s`) | Workday **8/8** (`168/168`) in **83.8–85.2 s** |
 | [**NemoChonk-Nano-95B EXL3 `SC2.60bpw`**](models/nemochonk-nano-95b/exllamav3-rdna4.md) (ExLlamaV3 RDNA4) | `low` / `16K` · `high` / `6K` | 128K–256K | **106.7–127.9** (139.6 peak) | **2,321** (39K) | **100/100 in 241.7 s** (**50/50** Infra) | **Openbot #1 (76.5/100, 27m 53s)** · **144/144** coding |
 | [**Qwen4-35B-A3B IQ4R-V4**](models/qwen4-35b-a3b/radiance-iq4r-v4.md) (Radiance HIP) | `low` / `16K` | 307K–400K | **254.3** (271.5 short) | **8,435** (16K) | **99/100 in 96.3 s** (`2.2×` slower wall than Glimmer) | Openbot **72.5/100** (23m 42s) · **400K** in 67.2 s |
 

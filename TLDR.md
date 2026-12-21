@@ -7,8 +7,9 @@ Goal: fast, reliable local coding agents on a single 16 GB GPU. One model runs a
 
 | Model & Engine | Effort / Cap | Context | Decode t/s | Prefill t/s | `infra-code-v1` | Notes |
 |---|---|---:|---:|---:|---|---|
-| **Glimmer 1.5 Uncensored IQ4R Turbo** (Radiance) | `low` / `4K` | 65K | **215.8–229.7** (435.5 @ 60K) | **1,045–1,123** | **99/100 (43.6 s)** | Fastest interactive; Workday 8/8 in 83.8 s |
-| **Glimmer 1.5 Stock IQ4R Turbo** (Radiance) | **`medium`** · `low` / `4K` | 65K | **206.6–215.8** (435.5 @ 60K) | **1,045–1,123** | **100/100 (`medium`, 83.9 s)** · 99/100 (`low`) | Workday 8/8 in 85.2 s; 3.0× faster `100/100` vs `high` |
+| **Glimmer 1.5 EXL3-KFC `3.35bpw`** (ExLlamaV3) | **`medium`** · `low` | **256K** | **126.8–154.4** (269 peak) | **1,471** (120K) | **100/100 (`medium`, 135.2 s)** | **4/4 exact 120K & 245K Fieldpost** (`16,149 MiB`) |
+| **Glimmer 1.5 Abliterated `3.50bpw-KV8`** (ExLlamaV3) | `low` · `medium` | **256K** | **134.5–152.8** (292 peak) | **1,467** (120K) | **99/100 (`65.5 s` @ `low`)** | Workday **8/8** (`168/168`) · `0/6` refusals |
+| **Glimmer 1.5 IQ4R Turbo** (Radiance, Stock/Uncens.) | **`medium`** · `low` / `4K` | 65K | **206.6–229.7** (435.5 @ 60K) | **1,045–1,123** | **100/100 (`medium`, 83.9 s)** · 99/100 (`43.6 s`) | Fastest 65K interactive; Workday 8/8 in 83.8–85.2 s |
 | **NemoChonk-Nano-95B EXL3 `SC2.60bpw`** (ExLlamaV3) | `low` / `16K` | 128K–256K | **106.7–127.9** (139.6 peak) | **2,321** (39K) | **100/100 (241.7 s)** | **Openbot #1 (76.5/100, 27m 53s)**; 50/50 Infra; 144/144 coding |
 | **Qwen4-35B-A3B IQ4R-V4** (Radiance) | `low` / `16K` | 307K–400K | **254.3** (271.5 short) | **8,435** (16K) | **99/100 (96.3 s)** | Openbot 72.5/100 (23m 42s); 400K cold 67.2 s |
 
