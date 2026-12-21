@@ -26,8 +26,14 @@ cold_lookup_labels: "250K: 2/3, 300K: 3/3, 400K: 2/3 (all wrapped JSON in Markdo
 # Focused coding workhorse (<=65,536 ctx): beats Qwen4 wall time AND accuracy
 focused_model: Muse-Glimmer-1.5-30B (IQ4R target + U3/U4 DFlash2, host-mapped BF16 selector tables)
 focused_engine: Radiance 2.11.0 Turbo (masked tree + 32-WGP split prefill + PR #1517 + PR #1565 kChained + RADIANCE_AQL_CHAIN_ROOM=0 + PRs #1503/#1532/#1533/#1562/#1497, batch=64)
-focused_workday_8_requests: 8/8 (168/168 checks) in 85.17 s at 210.65 decode t/s, 1,122.9 prefill t/s (baseline 126.2 s / 134.8 t/s; Qwen4 85.6 s / 5/8)
+focused_workday_8_requests: 8/8 (168/168 checks) in 85.17 s at 210.65 decode t/s (Uncensored IQ4R: 8/8 in 83.77 s at 215.80 t/s, 41.22% accept)
+focused_infra_code_v1: 99/100 in 49.0 s stock / 43.6 s uncensored (low/4K); 100/100 in 250.6 s (high/16K)
 focused_60k_cold: 435.5 decode t/s (2.19x baseline 199.2), 1,044.6 prefill t/s (+63.4% vs 639.3), bit-identical tokens
+
+# Fast 95B MoE (128K-256K Q4 KV, ExLlamaV3 RDNA4 rootless Podman)
+large_moe_model: NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw (34.1 GB, KLD 0.0376) + MTP dyn3 (EXL3_MOE_HOST_CORES=0, EXL3_MOE_SPLIT_BALANCE=1)
+large_moe_fast_128k: 106.7-127.9 t/s solo (139.6 peak), 2,321 t/s 39K prefill, 15,576 MiB VRAM, 6,846 MiB RAM free, 0 swap
+large_moe_quality: 144/144 Python coding (61.7 s, 98.3 wall t/s); 100/100 infra-code-v1 (low/16K, 241.7 s, 127.9 decode t/s; 50/50 Infra across all arms)
 ```
 
 ## Full Openbot benchmark (one run per setup, base `001533df`)
@@ -85,5 +91,5 @@ Keep exact ID lookups backed by a search tool. Every long Radiance reply wrapped
 
 - Strata v0.2.36 on NemoChonk 95B: default 8K prefill jumped (`513 → 1,248 t/s`), but 307K decode fell (`37.4 → 23.4 t/s`) and both default and CPU6+pageable0 (`66.9 t/s` at 307K) regressed on 65K repository repairs (no tool calls under CPU6). Keep v0.2.35 active; see [STRATA-NEMO.md](STRATA-NEMO.md).
 - Glimmer Vulkan QSA: exceeded 0.05 log-probability tolerance (`0.053–0.073`); keep disabled.
-- Glimmer 300K cold retrieval: passed 12/12 through 120K, missed 4/6 at 250K–300K combined even with bounded scratch.
+- Glimmer 300K cold retrieval: passed 12/12 through 120K; PR #35234 + `Q5_0 K / IQ4_NL V` + `medium` effort improved 250K–300K combined from 2/6 to **4/6** (still below reliable exact lookup without a search tool).
 - `chonk.cpp` v1.2.1 on Qwen4, `tqllm` v3.5.0 on Glimmer/Inkling IQ2_XS, `NoTensorStrata` KV streaming at 36K, and Meta `muse-inference` ROCm DFlash-2 (OOM on 16 GB).

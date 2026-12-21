@@ -34,8 +34,10 @@ Four purpose-built Python repositories each required an initial bug fix (with pr
 
 | Profile | Requests passed | Workflow | Checks | Wall time | Decode t/s | Draft accept |
 |---|---:|---:|---:|---:|---:|---:|
+| **Glimmer Uncensored IQ4R Turbo (Radiance HIP)** | **8/8** | **8/8** | **168/168** | **83.8 s** | **215.8** | **41.2%** |
 | **Glimmer IQ4R Turbo (Radiance HIP)** | **8/8** | **8/8** | **168/168** | **85.2 s** | **210.7** | **40.3%** |
 | Glimmer IQ4R baseline (Radiance HIP) | 8/8 | 8/8 | 168/168 | 126.2 s | 134.8 | 30.9% |
+| [NemoChonk 95B EXL3 (`256k`, `low`)](../nemochonk-nano-95b/exllamav3-rdna4.md) | 6/8 | 6/8 | 156/168 | 311.7 s | 75.3 (wall) | MTP dyn3 |
 | Qwen4-35B-A3B IQ4R-V4 (Radiance HIP) | 5/8 | 5/8 | 159/168 | 85.6 s | 217.7 | 63.5% |
 | Glimmer CHiPS Q3 (Vulkan, Q8 KV) | 8/8 | 8/8 | 168/168 | 161.6 s | 92.2 | 56.4% |
 | Glimmer Stock Q3 (Vulkan, Q8 KV) | 8/8 | 7/8 | 168/168 | 189.5 s | 91.4 | 55.4% |
@@ -60,6 +62,17 @@ On the low-effort reasoning/coding set, Glimmer IQ4R generated **43% fewer token
 
 - **Packed Vulkan Q4 + F16 KV**: on the two short repository repairs (`credit` and `shuttle`, 40 checks), packed Q4 cut repair time from `37.06 s` (Q3, `82.8 t/s`, `2.56 Wh`) to **`24.83 s` (`123.8 t/s`, `1.70 Wh`)**, and experimental 32-row Vulkan tree verification cut it further to **`20.43–20.93 s` (`1.46–1.49 Wh`)**. Radiance IQ4R pre-Turbo completed the same repair pair in **`23.05 s`** (40/40).
 - **Vision with host-mapped (GTT) projector**: keeping the Q8 image encoder (`1,960 MiB`) in host-visible RAM while running compute on the RX 9070 XT cut two image questions from `21.4–21.8 s` (CPU) to **`3.86–3.93 s`** (~5.4× faster) with byte-identical embeddings and <0.2% effect on text generation (`167.3 vs 166.5 t/s`).
+- **Abliterated IQ4R parity (`Danielkgr/Muse-Glimmer-1.5-30B-Uncensored-IQ4R-Radiance`)**: applying our compact DFlash2 conversion (`22,598,598,656` bytes, same layout) and running on the Turbo build matched stock accuracy (**8/8 Workday, 168/168 checks**) while running slightly faster (**83.77 s vs 85.17 s**, **215.80 vs 210.65 decode t/s**, **41.22% vs 40.26% accept**, 15 vs 16 parser recoveries). On the [100-check Coding + Infra benchmark](../infra-code-bench.md), Uncensored IQ4R Turbo scored **99/100 in 43.6 s (`229.7 decode t/s`)** vs stock **99/100 in 49.0 s (`215.8 decode t/s`)**, and answered all 6 benign mechanical/security prompts cleanly (stock stalled with `0` content chars on a pin-tumbler lock explanation).
 - **CHiPS and Bolt R5 audits**: weight audits confirmed Bolt R5 edits 128/731 tensors and CHiPS edits 13/731 tensors; neither showed a consistent DFlash2 acceptance advantage over its unedited starting quantization.
 - **KV paging and QSA audits**: local Vulkan and Radiance buffers match expected tensor bytes without vLLM's 85.9% paging loss (Radiance 65K i8 pool = `484.97 MiB`). Experimental Vulkan QSA exceeded its 0.05 log-probability tolerance (`0.053`–`0.073`) and stays disabled.
-- **300K context limit**: even with bounded scratch and updated Vulkan kernels (-27.4% elapsed time at 307K), Glimmer retrieved 12/12 labels through 120K but only **2/6** at 250K–300K combined. Use [Qwen4 on Radiance](../qwen4-35b-a3b/radiance-iq4r-v4.md) when a single session needs 131K–300K+ tokens, and always back exact ID lookups with a search tool.
+- **300K context limit and mitigation matrix**: even with bounded scratch and updated Vulkan kernels (-27.4% elapsed time at 307K), baseline `low`-effort Glimmer retrieved 12/12 through 120K but only **2/6** at 250K–300K combined. Follow-up controlled tests on 307,200 context combining `llama.cpp` PR #35234 (Cody-Waite 2π range reduction in `rope_yarn.glsl`), asymmetric **`Q5_0` keys + `IQ4_NL` values** with `F16` SWA (fits all 307K in `16,262 MiB` VRAM), and raising reasoning effort doubled combined score from **2/6 → 4/6**:
+
+| 307,200-token Vulkan Arm | Global KV / SWA | Effort | 250K `call` | 250K `crosscheck` | 300K `call` | 300K `crosscheck` | Combined / 6 | Peak VRAM |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| Baseline (`shared`) | `q4_0` / `f16` | `low` | Fail | Fail | Fail | Fail | 2/6 | 16,118 MiB |
+| PR #35234 (`stripe-rope`) | `q5_0` K / `iq4_nl` V / `f16` | `low` | Fail | Fail | Fail | Fail | 2/6 | 16,257 MiB |
+| Unpatched (`shared`) | `q4_0` / `f16` | `medium` | Fail | Fail | **Pass** | Fail | 3/6 | 16,142 MiB |
+| **PR #35234 (`stripe-rope`)** | **`q5_0` K / `iq4_nl` V / `f16`** | **`medium`** | Fail | **Pass** | **Pass** | Fail | **4/6** | **16,262 MiB** |
+| PR #35234 (`stripe-rope`) | `q5_0` K / `iq4_nl` V / `f16` | `high` | Fail | Fail | **Pass** | Fail | 3/6 | 16,262 MiB |
+
+The remaining 2/4 label misses confirm an intrinsic dense-attention precision limit among ~20,000 repetitive 5-digit rows. Use [Qwen4 on Radiance](../qwen4-35b-a3b/radiance-iq4r-v4.md) or [NemoChonk EXL3](../nemochonk-nano-95b/exllamav3-rdna4.md) for long sessions, and always back exact ID lookups with a search tool.

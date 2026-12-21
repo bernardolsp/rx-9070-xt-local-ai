@@ -28,3 +28,6 @@ rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4 06609aefa644dce1b3dfeb87b3e08f3f7c23bf4b 49
 unsloth/Muse-Glimmer-1.5-30B-GGUF 2f2d818a542e31d00203291df69713c8fbbf11bf 06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9 dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf
 unsloth/Muse-Glimmer-1.5-30B-GGUF 2f2d818a542e31d00203291df69713c8fbbf11bf 638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf
 Danielkgr/Muse-Glimmer-1.5-30B-IQ4R-Radiance b2cc2604d3030ede81749d50f21e8d001f5c7340 ab4b0d5df3a23d80851ef94325d73519c2d259b972a2940c7cf20bf5e6fb5a09 Muse-Glimmer-1.5-30B-IQ4R.rad
+Danielkgr/Muse-Glimmer-1.5-30B-Uncensored-IQ4R-Radiance df0b82767aca7d5286ff2bdcd98849cf23711014 f8a626cbbe3399cbb69a22ccdec9cad87bd70e2485622e85f59962d0f0213833 Muse-Glimmer-1.5-30B-Uncensored-IQ4R.rad
+turboderp/NemoChonk-Nano-95B-A7B-Preview-exl3 e92fe3db7ecb052d952d619c8f533dbe530f6a40 167984eed56023980d570b792838f371d47d040544b10cf064119c372230043c config.json
+TensorFold/NemoChonk-Nano-95B-A7B-DFlash2 58774b4a72a121a0ed1dfdb33de1504649b11a3f 7c0a4ac72bc969c3dcef2f78ad68e23997580f71423c361c5f7cb50af8c071e1 model.safetensors

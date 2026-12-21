@@ -127,9 +127,9 @@ Keep stable instructions and tool schemas first. Append the new requirement or f
 
 ### Mistral on 32 GB of RAM
 
-For small jobs, start at 65K. With NemoChonk Compact we limited host expert memory to 20 GiB and used a 15 GiB GPU budget. The [65K profile](STRATA-NEMO.md#oh-my-pi-on-strata) was faster for the short repair pair than the 307K profile.
+Use **[ExLlamaV3 RDNA4 (`SC2.60bpw`)](models/nemochonk-nano-95b/exllamav3-rdna4.md)** instead of Strata or Maya when running NemoChonk-Nano-95B on 16 GB VRAM + 32 GB RAM. With 6 Zen 4 AVX-512 VBMI CPU threads (`EXL3_MOE_HOST_CORES=0`), `--shm-size=1g`, and saved heterogeneous `expert_stats` (`EXL3_MOE_SPLIT_BALANCE=1`, `SPLIT=352` at `128K`), it reaches **106.7–127.9 tok/s solo decode** and **2,321 tok/s prefill** with zero swap growth, passing **144/144** coding cases and **`100/100`** on [infra-code-v1](models/infra-code-bench.md) at `low` effort with a `16K` output cap. Do **not** default NemoChonk (or Qwen4) to `high` effort on single-turn coding/infra — both regressed (`100 → 90` and `99 → 78`) by overthinking past `16,384` tokens, while `low` with a generous `16K` cap outperformed both `low/4K` and `high/16K`.
 
-In a separate [Maya-S experiment](openbot-eval/SPEED.md#maya-s-on-hip), staging uploads through an 8 MiB pinned buffer let the model load in about 21 s. We kept drafting off because it slowed the short screen. The staged model passed both repairs in 120.66 s excluding load. A later Openbot long-context attempt was stopped after 91 requests as too slow for agentic use. We also tested [Strata v0.2.36](STRATA-NEMO.md); keep v0.2.35 active because v0.2.36 regressed on 307K decode and 65K repair tool calls.
+For earlier Strata/Maya comparisons: Strata v0.2.35 [65K profile](STRATA-NEMO.md#oh-my-pi-on-strata) ran at `45–47 t/s`, [Maya-S](openbot-eval/SPEED.md#maya-s-on-hip) passed both repairs in `120.66 s` at `51.7 t/s`, and [Strata v0.2.36](STRATA-NEMO.md) regressed on 307K decode and 65K repair tool calls.
 
 ## Addendum
 
