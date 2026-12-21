@@ -2,7 +2,7 @@
 
 Links: [results](README.md), [agent TL;DR](TLDR.md), [per-model results](models/README.md), [Openbot evaluation](openbot-eval/README.md), and [sampling configuration](SAMPLING.md).
 
-Keep thinking enabled. Start with Qwen4-35B-A3B on Radiance at high effort. Radiance (v2.11.0, on [Codeberg](https://codeberg.org/StillDeadcode/radiance)) is a standalone local inference engine with Linux HIP kernels for AMD RDNA4 (`gfx1201`) and Strix Halo GPUs. Unlike llama.cpp, which loads GGUF files, Radiance loads its own `.rad` model container (`rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4`, with bundled DFlash2 draft depth 3), uses an INT8 KV cache, keeps a 12 GiB pool of experts in RAM, and reads the n-gram table from disk.
+Keep thinking enabled. For **focused coding within 65,536 tokens**, start with [Muse Glimmer 1.5 30B IQ4R Turbo on Radiance](models/muse-glimmer-1.5-30b/radiance-iq4r.md) at low effort — it passed **8/8 interactive coding requests (168/168 checks) in 85.17 s at 210.65 decode tokens/s** (faster than Qwen4's 85.6 s / 5/8) and runs 60K context at **435.5 decode / 1,044.6 prefill tokens/s**. For **long autonomous sessions (up to 307K) and long prompts**, start with Qwen4-35B-A3B on Radiance at high effort. Radiance (v2.11.0, on [Codeberg](https://codeberg.org/StillDeadcode/radiance)) is a standalone local inference engine with Linux HIP kernels for AMD RDNA4 (`gfx1201`) and Strix Halo GPUs. Unlike llama.cpp, which loads GGUF files, Radiance loads its own `.rad` model container (`rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4`, with bundled DFlash2 draft depth 3), uses an INT8 KV cache, keeps a 12 GiB pool of experts in RAM, and reads the n-gram table from disk.
 
 In [Openbot](openbot-eval/README.md#about-openbot), hiding a chat for one person meant tracing a preference from a phone to the server, desktop, and browser. Qwen4 on Radiance tied for the top review score (72.5/100) and finished in 23m 42s (87.55 Wh), though its patch still let some unwanted alerts through.
 
@@ -29,6 +29,7 @@ We used Radiance at high effort for [Openbot](openbot-eval/README.md#trial-desig
 
 | If you need… | We’d try | Why |
 |---|---|---|
+| Multi-turn coding & follow-ups within 65K | [Glimmer 1.5 IQ4R Turbo on Radiance](models/muse-glimmer-1.5-30b/radiance-iq4r.md) | Passed 8/8 interactive requests (168/168 checks) in 85.2 s at 210.7 t/s (Qwen4: 5/8 in 85.6 s); 2.19× faster decode at 60K. |
 | Quick revisions to one function in chat | Glimmer, low effort | It passed [all three rounds](openbot-eval/DIALOGUE.md) in 13.72 s. Qwen4 on Vulkan at high effort took 22.57 s. |
 | A first patch to review as soon as possible | [Local Glimmer](#first-attempts) | It finished Openbot 7m 30s before Qwen4 on Radiance. Its patch left the owner’s desktop and server out of sync. We haven’t timed the follow-up fixes. |
 | A complete function within a tight output limit | [Glimmer with adaptive drafting](BENCHMARKS.md#python-coding-checks) | At 1,792 tokens per function, Glimmer passed 4/4. Qwen4 on Vulkan passed 2/4 and ran out of space twice. |
@@ -128,7 +129,7 @@ Keep stable instructions and tool schemas first. Append the new requirement or f
 
 For small jobs, start at 65K. With NemoChonk Compact we limited host expert memory to 20 GiB and used a 15 GiB GPU budget. The [65K profile](STRATA-NEMO.md#oh-my-pi-on-strata) was faster for the short repair pair than the 307K profile.
 
-In a separate [Maya-S experiment](openbot-eval/SPEED.md#maya-s-on-hip), staging uploads through an 8 MiB pinned buffer let the model load in about 21 s. We kept drafting off because it slowed the short screen. The staged model passed both repairs in 120.66 s excluding load. We have no scored full-feature run for it.
+In a separate [Maya-S experiment](openbot-eval/SPEED.md#maya-s-on-hip), staging uploads through an 8 MiB pinned buffer let the model load in about 21 s. We kept drafting off because it slowed the short screen. The staged model passed both repairs in 120.66 s excluding load. A later Openbot long-context attempt was stopped after 91 requests as too slow for agentic use. We also tested [Strata v0.2.36](STRATA-NEMO.md); keep v0.2.35 active because v0.2.36 regressed on 307K decode and 65K repair tool calls.
 
 ## Addendum
 

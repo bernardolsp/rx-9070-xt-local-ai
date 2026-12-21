@@ -25,3 +25,6 @@ unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF 230bd63684ec5070de38c6feecec8ce2767d
 incoai/Inkling-2-Mini-DFlash2 4f9088ea66c21f2b99ed657d1941c306b03e84d2 217980ab00d116693fa5946df7bbfd967caf5fac1f529afd541fbd470ddb54ee model.safetensors
 peasantsmith/NemoChonk-Nano-95B-A7B-Preview-Maya-GGUF 89cb2ae0efe74029f0112f2d41bcd91a1a1f5025 72fc45471a23d6ff9d7304a3f76f75dcf0daf467035b008d39fb2adc474fdd86 Maya-S/NemoChonk-Nano-95B-A7B-Preview-Maya-S-IQ2_M.gguf
 rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4 06609aefa644dce1b3dfeb87b3e08f3f7c23bf4b 49b3919df45b9525937a4838c6253b42c50dadf93915e6b0a4bc8c069a23ec25 qwen4-35b-a3b-iq4r-v4-df2.rad
+unsloth/Muse-Glimmer-1.5-30B-GGUF 2f2d818a542e31d00203291df69713c8fbbf11bf 06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9 dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf
+unsloth/Muse-Glimmer-1.5-30B-GGUF 2f2d818a542e31d00203291df69713c8fbbf11bf 638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf
+Danielkgr/Muse-Glimmer-1.5-30B-IQ4R-Radiance b2cc2604d3030ede81749d50f21e8d001f5c7340 ab4b0d5df3a23d80851ef94325d73519c2d259b972a2940c7cf20bf5e6fb5a09 Muse-Glimmer-1.5-30B-IQ4R.rad

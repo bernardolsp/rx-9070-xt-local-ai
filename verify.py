@@ -45,9 +45,19 @@ def check_links():
                 check(anchor in [h.lower().replace(" ", "-") for h in headings], (doc, dest))
 
 
+def check_privacy():
+    banned = ("bernardolopes", "bernardolsp", "bernardo", "172.16.0.", "localai", "9c:6b:00", ".api-key", "/Users/", "/home/")
+    for path in ROOT.rglob("*"):
+        if ".git" in path.parts or not path.is_file() or path.name == "verify.py":
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for token in banned:
+            check(token.lower() not in text.lower(), (str(path.relative_to(ROOT)), f"banned:{token}"))
+
+
 def check_repairs():
     data = records("results/overview.csv")
-    check(len(data) == len({r["tag"] for r in data}) == 144, "overview tags")
+    check(len(data) == len({r["tag"] for r in data}) == 163, "overview tags")
     for model in ("g3", "ink"):
         for layout, kv, window in (("split", "iq4_nl", "f16"), ("uniform", "q4_0", "")):
             tag = f"swa-{model}-{layout}-r1"
@@ -55,10 +65,12 @@ def check_repairs():
             check((row["kv"], row["kv_v"], row["kv_swa"], row["ctx"]) ==
                   (kv, kv, window, "307200"), tag)
     tasks = {r["tag"]: r for r in data if r["mode"] == "repository"}
+    strata236 = {k: v for k, v in tasks.items() if k.startswith("omp-nemo-236")}
+    baseline = {k: v for k, v in tasks.items() if not k.startswith("omp-nemo-236")}
     pairs = table("BENCHMARKS.md", "| Run | Profile | Capacity")
-    check(len(tasks) == 48 and len({row[0] for row in pairs}) == 24, "repair pairs")
+    check(len(baseline) == 48 and len(strata236) == 8 and len({row[0] for row in pairs}) == 24, "repair pairs")
     for row in pairs:
-        pair = [tasks[f"omp-{row[0]}-{name}"] for name in ("credit", "shuttle")]
+        pair = [baseline[f"omp-{row[0]}-{name}"] for name in ("credit", "shuttle")]
         check(sum(int(r["generated_tokens"]) for r in pair) == int(row[6]), row[0])
         check(abs(sum(float(r["seconds"]) for r in pair) - float(row[10])) < 0.006, row[0])
         for r in pair:
@@ -142,8 +154,9 @@ def check_guide():
 
 
 if __name__ == "__main__":
+    check_privacy()
     check_links()
     check_repairs()
     check_openbot()
     check_guide()
-    print("Checked local links, guide tables, 144 records, 24 repair pairs and 6 Openbot scores.")
+    print("Checked privacy, local links, guide tables, 163 records, 24 baseline + 4 Strata 0.2.36 repair pairs and 6 Openbot scores.")

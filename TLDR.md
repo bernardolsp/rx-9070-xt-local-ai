@@ -22,6 +22,12 @@ openbot_owner_desktop_roundtrip: pass
 openbot_key_scenario: fail (pinned chat visible, previews leak, desktop/browser alerts leak)
 cold_lookup_400k_ttft_s: 67.24 (vs Strata 140.97)
 cold_lookup_labels: "250K: 2/3, 300K: 3/3, 400K: 2/3 (all wrapped JSON in Markdown fences)"
+
+# Focused coding workhorse (<=65,536 ctx): beats Qwen4 wall time AND accuracy
+focused_model: Muse-Glimmer-1.5-30B (IQ4R target + U3/U4 DFlash2, host-mapped BF16 selector tables)
+focused_engine: Radiance 2.11.0 Turbo (masked tree + 32-WGP split prefill + PR #1517 + PR #1565 kChained + RADIANCE_AQL_CHAIN_ROOM=0 + PRs #1503/#1532/#1533/#1562/#1497, batch=64)
+focused_workday_8_requests: 8/8 (168/168 checks) in 85.17 s at 210.65 decode t/s, 1,122.9 prefill t/s (baseline 126.2 s / 134.8 t/s; Qwen4 85.6 s / 5/8)
+focused_60k_cold: 435.5 decode t/s (2.19x baseline 199.2), 1,044.6 prefill t/s (+63.4% vs 639.3), bit-identical tokens
 ```
 
 ## Full Openbot benchmark (one run per setup, base `001533df`)
@@ -74,3 +80,10 @@ Keep exact ID lookups backed by a search tool. Every long Radiance reply wrapped
 - [models/muse-glimmer-1.5-30b/README.md](models/muse-glimmer-1.5-30b/README.md)
 - [models/nemochonk-nano-95b/README.md](models/nemochonk-nano-95b/README.md)
 - [models/nemotron-cascade-3-30b/README.md](models/nemotron-cascade-3-30b/README.md)
+
+## Known dead ends
+
+- Strata v0.2.36 on NemoChonk 95B: default 8K prefill jumped (`513 → 1,248 t/s`), but 307K decode fell (`37.4 → 23.4 t/s`) and both default and CPU6+pageable0 (`66.9 t/s` at 307K) regressed on 65K repository repairs (no tool calls under CPU6). Keep v0.2.35 active; see [STRATA-NEMO.md](STRATA-NEMO.md).
+- Glimmer Vulkan QSA: exceeded 0.05 log-probability tolerance (`0.053–0.073`); keep disabled.
+- Glimmer 300K cold retrieval: passed 12/12 through 120K, missed 4/6 at 250K–300K combined even with bounded scratch.
+- `chonk.cpp` v1.2.1 on Qwen4, `tqllm` v3.5.0 on Glimmer/Inkling IQ2_XS, `NoTensorStrata` KV streaming at 36K, and Meta `muse-inference` ROCm DFlash-2 (OOM on 16 GB).

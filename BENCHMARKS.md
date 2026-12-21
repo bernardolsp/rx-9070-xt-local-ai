@@ -614,6 +614,21 @@ During sustained prompt processing, the CPU and GPU together averaged 333.1 W. W
 | idle | 5.4 | 5.5 | 25.0 | 30.5 | 33.4 |
 | sustained | 58.0 | 302.7 | 30.4 | 333.1 | 356.3 |
 
+## Muse Glimmer 1.5 IQ4R Turbo on Radiance (21 December 2026)
+
+Full configuration, parity checks, standalone suites, and Vulkan packed-Q4 comparisons live in [models/muse-glimmer-1.5-30b/radiance-iq4r.md](models/muse-glimmer-1.5-30b/radiance-iq4r.md). Combining orthogonal 15-node masked-tree decode, 32-WGP parallel split prefill, Radiance PR #1517 op fusions, PR #1565 `kChained[]` + `RADIANCE_AQL_CHAIN_ROOM=0` + `RADIANCE_I8_CHAIN_ALL=1`, PRs #1503/#1532/#1533/#1562/#1497, host-mapped BF16 selector tables, and `batch=64` inside the same 16 GB VRAM / 65,536-token INT8 KV envelope:
+
+| Workload (65,536 slot, INT8 KV) | Baseline IQ4R (`batch=48`) | Turbo IQ4R (`batch=64`) | Change |
+|---|---:|---:|---:|
+| Workday 8-request coding suite (168 checks) | 126.2 s, 134.8 t/s (8/8) | **85.2 s, 210.7 t/s (8/8)** | **-32.5% wall (+56.3% decode)** |
+| Short Python code (512 tok, greedy) | 197.1 t/s (`34.57 ms`) | **242.8 t/s (`32.39 ms`)** | **+23.2%** |
+| 4,096 cold prefill / decode (greedy) | 976.3 / 386.6 t/s | **1,204.6 / 471.7 t/s** | **+23.4% / +22.0%** |
+| 32,768 cold prefill / decode (greedy) | 743.4 / 252.4 t/s | **1,099.8 / 450.1 t/s** | **+47.9% / +78.3%** |
+| 60,000 cold prefill / decode (greedy) | 639.3 / 199.2 t/s | **1,044.6 / 435.5 t/s** | **+63.4% / +118.6% (2.19×)** |
+| Sampled code (`T=1, p=0.95, k=64`, 3 seeds) | 104.4 t/s (linear `verify16`) | **129.7 t/s** (masked tree) | **+24.2%** |
+
+For comparison on the same 8-request Workday suite, Qwen4-35B-A3B on Radiance finished in 85.6 s at 217.7 decode t/s but passed 5/8 requests (159/168 checks).
+
 ### Unsuccessful configurations
 
 These runs failed before producing a complete result. Configuration errors and memory limits can both cause failure.
@@ -623,3 +638,4 @@ These runs failed before producing a complete result. Configuration errors and m
 | g4-hip-d8 | llama.cpp ROCm | Meta Glimmer INT4 Q4_K | Failed |
 | qw-vk-chat | llama.cpp Vulkan | Qwen4 GSQ-RCO IQ3_XXS | Failed |
 | qw-hip-chat | llama.cpp ROCm | Qwen4 GSQ-RCO IQ3_XXS | Failed |
+| nemo-236-* (Strata v0.2.36) | Strata v0.2.36 HIP | NemoChonk Compact | Regressed (see [STRATA-NEMO.md](STRATA-NEMO.md)) |

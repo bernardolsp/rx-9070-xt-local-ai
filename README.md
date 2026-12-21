@@ -6,7 +6,10 @@ Links: [agent TL;DR](TLDR.md), [per-model results](models/README.md), [choosing 
 
 ## What we prefer
 
-For long autonomous coding and long prompts on this PC, we prefer Qwen4-35B-A3B on Radiance.
+We split our recommendation by context size:
+
+- **Focused coding within 65,536 tokens:** [Muse Glimmer 1.5 30B IQ4R Turbo on Radiance](models/muse-glimmer-1.5-30b/radiance-iq4r.md). With 15-node masked-tree decode, 32-WGP split prefill, PR #1517 op fusions, uncapped chained launches (`RADIANCE_AQL_CHAIN_ROOM=0`), PRs #1503/#1532/#1533/#1562/#1497, host-mapped BF16 selector tables, and `batch=64`, it passed **8/8 multi-turn interactive coding requests (168/168 checks) in 85.17 s at 210.65 decode tokens/s** — matching Qwen4's wall time (85.6 s) while beating Qwen4's 5/8 accuracy — and accelerated 60K cold context to **435.5 decode tokens/s (2.19× baseline)** and **1,044.6 prefill tokens/s (+63.4%)**.
+- **Long autonomous coding (65K–307K) and long prompts:** [Qwen4-35B-A3B on Radiance](models/qwen4-35b-a3b/radiance-iq4r-v4.md).
 
 Radiance (v2.11.0, on [Codeberg](https://codeberg.org/StillDeadcode/radiance)) is a standalone local inference engine, separate from llama.cpp and Strata. It provides Linux HIP kernels tuned for AMD RDNA4 (`gfx1201`) and Strix Halo GPUs. Instead of reading GGUF files, it loads its own `.rad` container format. Here we run `rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4`, a 43.49 GB file that bundles Qwen4-35B-A3B in IQ4R-V4 quantization with a DFlash2 speculative drafter (draft depth 3). To fit on a 16 GB card, Radiance uses an INT8 KV cache, keeps a 12 GiB pool of experts in host RAM, reads the n-gram table from disk, keeps 32 checkpoint slots, and processes 4,096 tokens per batch. We run a patched build with the two chain-room decode switches from [issue #1481](https://codeberg.org/StillDeadcode/radiance/issues/1481); see [the Radiance page](models/qwen4-35b-a3b/radiance-iq4r-v4.md#decode-switches-on-2.11.0) for the +15% decode measurement.
 
@@ -30,8 +33,9 @@ Keep thinking enabled for feature work. Start with Qwen4 on Radiance at high eff
 
 | If you want to... | Start with | What happened here |
 |---|---|---|
-| Hand off a feature across several apps | [Qwen4 on Radiance, high effort](openbot-eval/README.md#what-broke) | Tied Inkling at 72.5/100 and finished in 23m 42s. Inkling took 62m 16s. |
-| Get a first patch back fast | [Local Glimmer 1.5 30B](GUIDE.md#how-to-run-a-guided-retry) | Finished first in 16m 12s and scored 64.5/100. Desktop and server disagreed on what was hidden. |
+| Focused multi-turn coding within 65K | [Glimmer 1.5 IQ4R Turbo on Radiance](models/muse-glimmer-1.5-30b/radiance-iq4r.md) | Passed 8/8 interactive requests (168/168 checks) in 85.2 s at 210.7 t/s (Qwen4: 5/8 in 85.6 s). |
+| Hand off a feature across several apps (307K) | [Qwen4 on Radiance, high effort](openbot-eval/README.md#what-broke) | Tied Inkling at 72.5/100 and finished in 23m 42s. Inkling took 62m 16s. |
+| Get a first Openbot patch back fast | [Local Glimmer 1.5 30B](GUIDE.md#how-to-run-a-guided-retry) | Finished first in 16m 12s and scored 64.5/100 (70.5 with split KV). Desktop and server disagreed on what was hidden. |
 | Fix a small bug with tools | [Inkling on Nib, low effort](openbot-eval/REPAIRS.md) | Fixed two repos in 30.08 s and passed all 40 tests. |
 | Revise a function in chat | [Glimmer, low effort](openbot-eval/DIALOGUE.md) | Passed all three rounds in 13.72 s total. |
 
@@ -62,7 +66,7 @@ Hardware: Radeon RX 9070 XT (16 GB VRAM), Ryzen 5 7600X, 32 GB DDR5-6000 (two 16
 - Request examples and checksums: [SAMPLING.md](SAMPLING.md), [results/models.txt](results/models.txt), and [results/engines.tsv](results/engines.tsv).
 - Full tables: [BENCHMARKS.md](BENCHMARKS.md), [small repairs](openbot-eval/REPAIRS.md), and [long tool sessions](BENCHMARKS.md#agent-sessions).
 - Memory and speed experiments: [STRATA-NEMO.md](STRATA-NEMO.md) and [openbot-eval/SPEED.md](openbot-eval/SPEED.md#maya-s-on-hip).
-- Raw CSV files: [144 benchmark records](results/overview.csv), [Openbot runs](openbot-eval/runs.csv), and [requests by prompt size](openbot-eval/depth.csv).
+- Raw CSV files: [163 benchmark records](results/overview.csv), [Openbot runs](openbot-eval/runs.csv), and [requests by prompt size](openbot-eval/depth.csv).
 
 Run `python3 verify.py` with Python 3.10 or newer to check tables, scores, and local links using the standard library only.
 

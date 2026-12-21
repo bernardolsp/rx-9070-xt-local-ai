@@ -107,3 +107,38 @@ The drive averaged **124.5 MiB/s** over the second interval. The process and dri
 **Use the 20 GiB expert limit for agent sessions.** The short benchmark harness defaults to automatic placement with a 4 GiB reserve. To reproduce the agent's RAM policy there, add `--ram 20`. This sets `--ram-gib 20` on NCX and frees roughly 4 GiB for other work at the cost of potentially more disk reads.
 
 Watch available RAM and the `si` and `so` columns of `vmstat 1` for swap traffic. The SSD tier is automatic and separate from OS swap. It helps fit the model but cannot guarantee fast access to every expert or accurate long-context recall.
+
+## Strata 0.2.36 trial (20 December 2026)
+
+We tested the shipped [0.2.36 release](https://github.com/Niko1221/Strata/releases/tag/v0.2.36) (`strata-nemochonk 0.1.87` Linux rx9070 HIP package and `strata-control 0.1.87`) against the 35.53 GiB Compact pack v3.1. **Keep v0.2.35 active.** The 0.1.87 control/server only changed tool-argument escaping (`</`, PR #10394) and did not fix the regressions below.
+
+### Fixed benchmark (8,192 context, `--vram-gib 15 --ram-gib 20`)
+
+| Run | PP512 t/s | PP4096 t/s | TG128 t/s | Expert hit | SSD reads | Peak VRAM MiB | Min available MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| v0.2.35 | 86.4 | 513.2 | 47.42 | 0.8041 | 1,435 | 15,125 | 7,647 |
+| v0.2.36 default | 285.1 | 1,247.5 | 41.11 | 0.9218 | 334 | 15,292 | 3,506 |
+| v0.2.36 CPU6 + pageable 0 | 334.7 | 826.9 | 49.81 | 0.7927 | 2,271 | 15,296 | 7,269 |
+
+### Long-context probe (307,200 context)
+
+Three Openbot source prompts (4,096 / 6,144 / 8,192 tokens, 128 output tokens each, chunk 2,048, deferred copies, `--ram-gib 20`):
+
+| Engine | Inference s | Decode t/s | Warm reads GiB | Drive reads GiB | Min available MiB | Decode reads GiB (4K / 6K / 8K) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| v0.2.35 tuned profile | 30.45 | 37.38 | 5.23 | 36.94 | 7,453 | 0.44 / 0.54 / 0.58 |
+| v0.2.36 default | 31.11 | 23.36 | 25.12 | 64.92 | 3,554 | 2.67 / 5.17 / 2.71 |
+| v0.2.36 CPU6 + pageable 0 | 19.23 | 66.87 | 3.35 | 38.64 | 7,256 | 0.34 / 0.01 / 0.00 |
+
+Default 0.2.36 auto-allocated a 3.7 GiB pageable RAM tier (leaving ~3.5 GiB free); disabling only that tier left decode at 27.66 t/s and warm reads at 20.23 GiB. Forcing `NCX_CPU_EXPERTS=6` with `NCX_PAGEABLE_RAM_GIB=0` reached 66.87 t/s at 307K and passed 36/36 `free_slots` (`57.77 t/s`), but failed tool calling on agent repairs.
+
+### Short repository repairs (65,536 context, high effort, seed 42, Mistral sampling)
+
+| Run | Credit hidden / visible | Shuttle hidden / visible | Tools | Agent s | NVMe reads GiB | GPU Wh |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| v0.2.35 `nemo-high-2` | 18/18 · 3/3 | 16/16 · 3/3 | 6 + 6 | 183.16 | 33.73 | 9.69 |
+| v0.2.36 default `nemo-236-high` | 18/18 · 3/3 (exit 1, 14-call cap) | 4/16 · 2/3 (no tool call) | 20 + 0 | 289.08 | 229.75 | 9.59 |
+| v0.2.36 CPU6 + pageable 0 `nemo-236cpu-high` | 7/18 · 0/3 | 4/16 · 2/3 | 0 + 0 | 56.53 | 7.46 | 2.33 |
+| 0.1.87 control, CPU6 + pageable 0 `nemo-236ctrl-high` | 7/18 · 0/3 | 4/16 · 2/3 | 0 + 0 | 43.14 | 5.13 | 2.33 |
+
+Under the CPU-expert override both repairs produced direct text without tool calls, deterministically across repeats and under the matching 0.1.87 control/server.
