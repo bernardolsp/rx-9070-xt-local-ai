@@ -89,7 +89,8 @@ def check_openbot():
     scores = table("openbot-eval/README.md", "| Area | Maximum")
     columns = {"Inkling": "inkling-2", "Qwen4 Vulkan": "qwen-long",
                "Local Glimmer": "glimmer-long", "Hosted Glimmer": "stencil-long",
-               "Qwen4 Radiance": "radiance-long", "Glimmer split KV": "glimmerswa-long"}
+               "Qwen4 Radiance": "radiance-long", "Glimmer split KV": "glimmerswa-long",
+               "NemoChonk EXL3": "nemoexl3-2"}
     header = next(line for line in (ROOT / "openbot-eval/README.md").read_text().splitlines()
                   if line.startswith("| Area | Maximum"))
     check(header.strip("| ").split(" | ")[2:] == list(columns), "Openbot score columns")
@@ -97,7 +98,8 @@ def check_openbot():
     check(len(scores) == 8, "Openbot category count")
     summary = table("openbot-eval/README.md", "| Submission | Review")
     labels = ["Inkling 2 Mini on Nib", "Qwen4 on Vulkan", "Glimmer 1.5 30B on Radeon",
-              "Glimmer 1.5 via Stencil", "Qwen4 on Radiance", "Glimmer 1.5 split KV"]
+              "Glimmer 1.5 via Stencil", "Qwen4 on Radiance", "Glimmer 1.5 split KV",
+              "NemoChonk 95B on ExLlamaV3"]
     by_label = {row[0]: row[1:] for row in summary}
     check(len(summary) == len(runs) and set(by_label) == set(labels), "Openbot summary")
     for label, run in zip(labels, runs):
@@ -159,4 +161,4 @@ if __name__ == "__main__":
     check_repairs()
     check_openbot()
     check_guide()
-    print("Checked privacy, local links, guide tables, 163 records, 24 baseline + 4 Strata 0.2.36 repair pairs and 6 Openbot scores.")
+    print("Checked privacy, local links, guide tables, 163 records, 24 baseline + 4 Strata 0.2.36 repair pairs and 7 Openbot scores.")

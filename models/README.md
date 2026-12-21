@@ -11,7 +11,7 @@ We prefer **[Muse Glimmer 1.5 30B IQ4R Turbo on Radiance](muse-glimmer-1.5-30b/r
 | [Qwen4-35B-A3B](qwen4-35b-a3b/README.md) | Radiance 2.11.0 + IQ4R-V4 DFlash2 | 72.5/100 | 103.0 | 58.38 s (`qwen-high-r1`, Vulkan) | 3/3 at 300K, 2/3 at 400K (67.24 s wait) |
 | [Inkling 2 Mini](inkling-2-mini/README.md) | Nib HIP + GSQ IQ3_S DFlash2 | 72.5/100 | 73.1 | 30.08 s (`nib-low-1`) | 307K allocated; no cold 300K lookup test |
 | [Muse Glimmer 1.5 30B](muse-glimmer-1.5-30b/README.md) | [Radiance IQ4R Turbo](muse-glimmer-1.5-30b/radiance-iq4r.md) (65K) / Vulkan (131K) | [70.5/100 split](split-kv.md), 64.5 uniform | 46.5 / 45.9 | **23.05 s** (`iq4r`) / **85.2 s** 8-req workday | 435.5 t/s @ 60K; missed labels at 250K–300K |
-| [NemoChonk Nano 95B](nemochonk-nano-95b/README.md) | [ExLlamaV3 RDNA4 `SC2.60bpw`](nemochonk-nano-95b/exllamav3-rdna4.md) (128K–256K) | stopped on Strata (13.6 t/s) | 106.7–127.9 | **144/144 coding (61.7 s)** · **100/100 infra-code** | **2,321 t/s prefill, 0 swap on 32 GB RAM** |
+| [NemoChonk Nano 95B](nemochonk-nano-95b/README.md) | [ExLlamaV3 RDNA4 `SC2.60bpw`](nemochonk-nano-95b/exllamav3-rdna4.md) (128K–256K) | **76.5 / 100 (#1)** | 110.9 (64.4 wall) | **144/144 coding (61.7 s)** · **100/100 infra-code** | **27m 53s Openbot, 2,321 t/s prefill, 30/30 push** |
 | [Nemotron Cascade 3 30B](nemotron-cascade-3-30b/README.md) | llama.cpp Vulkan + Q4_0 experts / Q8_0 | not run on Openbot | — | 372.22 s (1/2 clean) | Hit 14-call cap on shuttle |
 
 ## Folder map

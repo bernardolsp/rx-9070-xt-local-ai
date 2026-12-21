@@ -9,8 +9,8 @@ Goal: fast, reliable local coding agents on a single 16 GB GPU. One model runs a
 |---|---|---:|---:|---:|---|---|
 | **Glimmer 1.5 Uncensored IQ4R Turbo** (Radiance) | `low` / `4K` | 65K | **215.8–229.7** (435.5 @ 60K) | **1,045–1,123** | **99/100 (43.6 s)** | Fastest interactive; Workday 8/8 in 83.8 s |
 | **Glimmer 1.5 Stock IQ4R Turbo** (Radiance) | `low` / `4K` · `high` / `16K` | 65K | **210.7–215.8** (435.5 @ 60K) | **1,045–1,123** | **99/100 (49.0 s)** · **100/100 (`high`)** | Workday 8/8 in 85.2 s; only model scaling at `high` |
-| **NemoChonk-Nano-95B EXL3 `SC2.60bpw`** (ExLlamaV3) | `low` / `16K` | 128K–256K | **106.7–127.9** (139.6 peak) | **2,321** (39K) | **100/100 (241.7 s)** | 50/50 Infra; 144/144 coding (61.7 s); 0 swap |
-| **Qwen4-35B-A3B IQ4R-V4** (Radiance) | `low` / `16K` | 307K–400K | **254.3** (271.5 short) | **8,435** (16K) | **99/100 (96.3 s)** | Openbot #1 (72.5/100, 23m 42s); 400K cold 67.2 s |
+| **NemoChonk-Nano-95B EXL3 `SC2.60bpw`** (ExLlamaV3) | `low` / `16K` | 128K–256K | **106.7–127.9** (139.6 peak) | **2,321** (39K) | **100/100 (241.7 s)** | **Openbot #1 (76.5/100, 27m 53s)**; 50/50 Infra; 144/144 coding |
+| **Qwen4-35B-A3B IQ4R-V4** (Radiance) | `low` / `16K` | 307K–400K | **254.3** (271.5 short) | **8,435** (16K) | **99/100 (96.3 s)** | Openbot 72.5/100 (23m 42s); 400K cold 67.2 s |
 
 ## Preferred setup
 
@@ -49,6 +49,7 @@ large_moe_quality: 144/144 Python coding (61.7 s, 98.3 wall t/s); 100/100 infra-
 
 | Model | Quant | Engine | Score | Wall t/s | Decode t/s | Time | Output tokens | GPU Wh | Closed phone | Owner desktop | Management API |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|
+| NemoChonk-Nano-95B | EXL3 `SC2.60bpw` + MTP | ExLlamaV3 RDNA4 (256K, `low`) | **76.5** | 64.4 | 110.9 | 27m 53s | 107,712 | 95.98 | 30/30 | pass | pass |
 | Qwen4-35B-A3B | IQ4R-V4 + DFlash2 | Radiance 2.11.0 HIP | 72.5 | 103.0 | 157.8 | 23m 42s | 146,540 | 87.55 | 30/30 | pass | pass |
 | Inkling 2 Mini | GSQ IQ3_S + DFlash2 | Nib HIP | 72.5 | 73.1 | 91.6 | 62m 16s | 273,009 | 296.34 | 30/30 | pass | pass |
 | Qwen4-35B-A3B | GSQ-RCO IQ3_XXS | llama.cpp Vulkan | 70.0 | 81.0 | 100.8 | 46m 10s | 224,482 | 172.00 | 24/30 | fresh read only | pass |

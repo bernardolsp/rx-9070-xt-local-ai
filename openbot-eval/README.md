@@ -26,14 +26,15 @@ A sidebar filter could hide Amber on one screen. To finish the job, the code als
 
 This is our own test of one proposed feature. The scores describe the submitted patches. They say little about how a model would handle a different project.
 
-All six patches failed the two-person test. Five picked the right recipients in every server test, but a desktop or browser could still decide to show an alert.
+All seven patches failed the two-person test. Six picked the right recipients in every server test, but a desktop or browser could still decide to show an alert.
 
 ## What broke
 
-Qwen4 on Radiance and Inkling tied at 72.5/100. Qwen4 finished in 23m 42s (87.55 Wh), while Inkling took 62m 16s (296 Wh). Both kept the owner settings in sync and passed all 30 simulated phone delivery tests.
+**NemoChonk 95B on ExLlamaV3** scored highest (**76.5/100** in 27m 53s, 95.98 Wh), ahead of Qwen4 on Radiance (`72.5/100`, 23m 42s, 87.55 Wh) and Inkling on Nib (`72.5/100`, 62m 16s, 296 Wh). All three kept owner settings in sync and passed all 30 simulated phone delivery tests. *(Note: NemoChonk ran at `low` effort with a 6,144-token thinking budget in a 256K window; the six earlier runs used `high` effort and 307K.)*
 
 | Setup | What worked | What a user could still notice |
 |---|---|---|
+| [NemoChonk 95B on ExLlamaV3](../models/nemochonk-nano-95b/exllamav3-rdna4.md) | Highest score (**76.5/100**). All seven project checks, 0 mobile TS errors, 30/30 closed-phone push, owner desktop round trip, all 4/4 sidebar selectors (including pinned), and server live-activity exclusion (`liveExcluded: true`) passed. | Desktop/browser question and approval alerts, notification sounds, and hidden-row previews when hidden agents work still leaked. Unknown agent IDs returned 200. |
 | Qwen4 on Radiance | Owners and admins kept management access. All seven project checks, an extra push test and mobile type checking passed. | Pinned chats, previews and live activity could reveal Amber. All three desktop alert tests failed. The browser still showed questions and approvals. |
 | Inkling on Nib | Owner settings synced across devices. The server chose the right recipients. | Some hidden chats showed previews. Questions and approvals could still trigger alerts. |
 | Qwen4 on Vulkan | It earned the most points for user controls. A fresh read showed the correct setting. | Updates went to the wrong owner identity. The server still included the owner in six deliveries. |
@@ -47,18 +48,18 @@ Qwen4 on Radiance and Inkling tied at 72.5/100. Qwen4 finished in 23m 42s (87.55
 
 The [rubric](RUBRIC.md) gives partial credit for working parts. We reviewed the code each agent submitted and ran targeted tests. A test written for one interface can miss a working alternative, so we checked the code before assigning points.
 
-| Area | Maximum | Inkling | Qwen4 Vulkan | Local Glimmer | Hosted Glimmer | Qwen4 Radiance | Glimmer split KV |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Authority and durability | 20 | 17.5 | 20 | 17.5 | 17.5 | 20 | 17.5 |
-| Sync | 15 | 13 | 7.5 | 11 | 7.5 | 13 | 13 |
-| Controls | 15 | 9.5 | 13.5 | 7.5 | 7.5 | 9.5 | 9.5 |
-| Attention | 10 | 5 | 5 | 5 | 5 | 5 | 5 |
-| Alerts | 20 | 13 | 8.5 | 11 | 11 | 9 | 11 |
-| Isolation and continuity | 12 | 10.5 | 10.5 | 8.5 | 8.5 | 10.5 | 10.5 |
-| Regression evidence | 8 | 4 | 5 | 4 | 4 | 5.5 | 4 |
-| **Total** | **100** | **72.5** | **70** | **64.5** | **61** | **72.5** | **70.5** |
+| Area | Maximum | Inkling | Qwen4 Vulkan | Local Glimmer | Hosted Glimmer | Qwen4 Radiance | Glimmer split KV | NemoChonk EXL3 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Authority and durability | 20 | 17.5 | 20 | 17.5 | 17.5 | 20 | 17.5 | 17.5 |
+| Sync | 15 | 13 | 7.5 | 11 | 7.5 | 13 | 13 | 13 |
+| Controls | 15 | 9.5 | 13.5 | 7.5 | 7.5 | 9.5 | 9.5 | 10 |
+| Attention | 10 | 5 | 5 | 5 | 5 | 5 | 5 | 7.5 |
+| Alerts | 20 | 13 | 8.5 | 11 | 11 | 9 | 11 | 13 |
+| Isolation and continuity | 12 | 10.5 | 10.5 | 8.5 | 8.5 | 10.5 | 10.5 | 10.5 |
+| Regression evidence | 8 | 4 | 5 | 4 | 4 | 5.5 | 4 | 5 |
+| **Total** | **100** | **72.5** | **70** | **64.5** | **61** | **72.5** | **70.5** | **76.5** |
 
-All six earned just 5 of 10 points for attention. That category covers the places that tell you something needs a response, including unread counts, waiting lists and live activity.
+The six earlier runs earned 5 of 10 points for attention; NemoChonk EXL3 reached 7.5/10 by adding server live-activity push exclusion (`liveExcluded: true`) and broader unread filtering. That category covers the places that tell you something needs a response, including unread counts, waiting lists and live activity.
 
 ## How we checked delivery and sync
 
@@ -73,6 +74,7 @@ Radiance generated text fastest over the whole session. Glimmer finished first b
 
 | Submission | Review | Time | Decode t/s | Wall t/s | Output | GPU Wh | Closed phone | Owner desktop round trip |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
+| NemoChonk 95B on ExLlamaV3 | 76.5/100 | 27m 53s | 110.9 | 64.4 | 107,712 | 95.98 | 30/30 | Passed including owner change events |
 | Qwen4 on Radiance | 72.5/100 | 23m 42s | 157.8 | 103.0 | 146,540 | 87.55 | 30/30 | Passed including owner change events |
 | Inkling 2 Mini on Nib | 72.5/100 | 62m 16s | 91.6 | 73.1 | 273,009 | 296 | 30/30 | Passed including owner change events |
 | Qwen4 on Vulkan | 70/100 | 46m 10s | 100.8 | 81.0 | 224,482 | 172 | 24/30 | Fresh reads passed, owner change event misaddressed |
