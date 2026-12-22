@@ -1,0 +1,9 @@
+{
+  "name": "pulsedeck-starter",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "start": "bun run server.ts",
+    "test": "bun test"
+  }
+}

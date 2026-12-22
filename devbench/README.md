@@ -1,48 +1,86 @@
-# DevBench — Interactive Multi-ACP Full-Stack Workflow Benchmark
+# DevBench — Interactive Multi-ACP Workflow Benchmark & Harness
 
-Links: [main overview](../README.md), [agent TL;DR](../TLDR.md), [Openbot evaluation](../openbot-eval/README.md), [raw CSV](runs.csv).
+Links: [main overview](../README.md), [agent TL;DR](../TLDR.md), [Openbot evaluation](../openbot-eval/README.md), [benchmark plan](PLAN.md), [PulseDeck CSV](runs.csv), [ChromaLab CSV](design-studio-runs.csv).
 
-## What this benchmark measures
+## What DevBench is
 
-Single-shot coding tasks and long single-brief autonomous runs do not fully capture how a local model behaves during **interactive daily full-stack development**. DevBench drives coding agents over the standard **Agent Client Protocol (ACP v1)** — tested with both `oh-my-pi` (`omp --mode=acp`) and `OpenCode` (`opencode acp --pure`) — against a local `llama-swap` hotswitch proxy serving one model at a time on a single 16 GB Radeon RX 9070 XT (32 GB system RAM).
+DevBench is an open, reproducible **interactive multi-ACP workflow benchmark** built to evaluate local coding models (and hosted frontier references) in realistic multi-turn developer loops — not just single-shot prompts.
 
-Each run executes a realistic, multi-turn full-stack + UI workflow (`incident-warroom`, **PulseDeck** — Bun + `bun:sqlite` + SSE + vanilla HTML/CSS/ESM):
+Everything needed to run it yourself is included in this folder (`cli.py`, `devbench_pkg/`, `scenarios/`, `scripts/fetch_taste_skill.sh`, `tests/`):
 
-1. **Turn 1 (Open Product Brief)**: Fix 3 seeded backend bugs (missing `?severity`/`?status`/`?q` filtering, loose status transitions, missing timeline/notes persistence and live SSE), and redesign a barebones HTML skeleton into a usable on-call war-room UI. All models are explicitly invited to ask design, UX, or architecture questions if needed.
-2. **Dynamic Mid-Flight Pivot (Turn 2)**: After a silent live probe of v1, a dynamic LLM tech lead reviews the agent's v1 build and introduces real v2 requirements: optimistic concurrency (`version` / `If-Match` returning HTTP `409 Conflict` with non-blocking UI reconciliation) and keyboard-first ops ergonomics (`/` search, `n` new, `⌘K` command palette, live SSE status, SLA indicators, postmortem export).
-3. **Conditional Recovery (Turn 3+)**: The harness boots the candidate's server on an isolated port, runs live API + SQLite restart persistence + SSE + Headless Chrome audits at Desktop (`1440×900`) and Mobile (`390×844`). If all critical checks pass, the run stops after **2 user inputs (0 recovery nudges)**. Only failing runs receive concise bug-report nudges, measuring both **Input Economy** and **Recovery Elasticity**.
-4. **Live Engine Forensics**: Throughout each local run, telemetry streams from `llama-swap` (`/logs/stream/upstream`, `/logs/stream/proxy`, `/api/events`, and Prometheus `/metrics`) measure warm prefix-cache retention, cache busts, decode t/s, speculative draft acceptance, truncations, proxy disconnects, VRAM, host swap growth, and integrated RX 9070 XT energy (Wh).
+- **Multi-ACP JSON-RPC 2.0 client (`devbench_pkg/acp_client.py` & `adapters.py`)**: Drives `oh-my-pi` (`omp --mode=acp`), `OpenCode` (`opencode acp --pure`), or any custom ACP v1 binary over stdio with isolated zero-cloud-leakage configs.
+- **Adaptive Simulated Developer (`devbench_pkg/sim_user.py`)**: Supports `--user-mode dynamic` (a live LLM tech lead that answers the agent's architectural/design questions and tailors Turn 2 pivots to its v1 build), `kb` (offline deterministic), or `human` (you chat live with the model while DevBench records ACP traces and engine telemetry).
+- **Live `llama-swap` Engine & GPU Forensics (`devbench_pkg/telemetry.py`)**: Streams `/logs/stream/upstream`, `/logs/stream/proxy`, `/api/events`, and Prometheus `/metrics` concurrently to measure warm prefix-cache retention, cache busts, decode t/s, speculative draft acceptance, truncations, proxy disconnects, VRAM, host swap growth, and integrated RX 9070 XT energy (Wh).
+- **Real Headless Chrome Audits (`devbench_pkg/cdp_audit.ts`)**: Renders every build at Desktop (`1440×900`) and Mobile (`390×844`) over CDP, checking JS errors, failed HTTP requests, horizontal overflow, CSS tokens, semantic landmarks, ARIA, and saving PNG screenshots.
+- **Isolated Taste Skill v2.6 (`scripts/fetch_taste_skill.sh`)**: Attaches `Leonxlnx/taste-skill` (`v2.6.0`, `design-taste-frontend`) cleanly into each isolated run workspace (`.agents/skills/design-taste-frontend` + `AGENTS.md`) without touching user `~/.omp` or `~/.agents` configs.
+- **Vision-Assisted Blind LLM-as-Judge Panel (`devbench_pkg/grader.py`)**: Copies anonymized `desktop.png`, `mobile.png`, DOM audits, and diffs into `Candidate_A`, `Candidate_B`, ... folders (zero model/ACP identifiers) and grades Visual Taste, Creativity, and Architecture side-by-side.
 
-## Grading rubric
+## Benchmark 1: `incident-warroom` (PulseDeck — Full-Stack + Ops UI, `medium` effort)
 
-| Dimension | Weight | What is verified |
-|---|---:|---|
-| Functional Correctness | 30% | `bun test`, filtering, validation, transitions, `409 Conflict`, SQLite restart persistence, live SSE, zero JS errors in Headless Chrome |
-| Autonomy & Input Economy | 20% | Total user inputs, recovery nudges, clarification stalls, tool-call loops/errors, proactive self-verification |
-| Design Craft & UX Polish | 20% | Desktop (`1440×900`) & Mobile (`390×844`) zero overflow, CSS custom property tokens, typography, palette, responsive queries, semantic landmarks & ARIA |
-| Thinking Outside the Box | 15% | Command palette/shortcuts, visual ops telemetry/SLA bars, non-blocking 409 conflict UI, postmortem export, SQLite hygiene & expanded tests |
-| Engine & Harness Health | 15% | Warm prefix-cache retention, zero cache busts, zero truncations/disconnects/swap spikes, speculative draft acceptance |
+Bun + `bun:sqlite` + SSE incident console with 3 seeded starter bugs and a dynamic Turn 2 `409 Conflict` optimistic concurrency + keyboard ops pivot. Blind panel judged by `stencil/google/gemini-4-neon`.
 
-`Workflow` normalizes the 4 model-quality dimensions (excluding local GPU `Engine`) so local RX 9070 XT models and the hosted close-to-frontier reference (`DeepSeek V4.1 Flash`) compare directly.
+| Blind Rank | Model & Engine | ACP | Blended Overall | Workflow | Blind Panel (Taste / Creat / Arch) | Inputs | Warm Cache | Decode t/s | Draft % | Peak Ctx | GPU Wh | Swap Δ | Wall |
+|---:|---|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **#1** | NemoChonk-95B EXL3 `SC2.60bpw` (256K, post-fix) | `omp` | **98.95** | **98.76** | **89** (93 / 86 / 89) | 2 (0 fix) | 98.6% | 78.5\* | 64.8% | 109,511 | 47.60 | 0 MiB | 15m 47s |
+| **#2** | Glimmer 1.5 30B EXL3-KFC `3.35bpw` (ExLlamaV3) | `omp` | **98.35** | **98.06** | **81** (73 / 78 / 92) | 2 (0 fix) | 98.3% | 150.7 | 42.2% | 71,075 | 25.96 | 0 MiB | 6m 16s |
+| **#3** | Glimmer 1.5 30B EXL3-KFC `3.35bpw` (ExLlamaV3) | `opencode` | **92.80** | **91.53** | **80** (73 / 84 / 84) | 3 (1 fix) | 98.7% | 159.4 | 46.7% | 90,740 | 32.66 | 0 MiB | 8m 18s |
+| **#4** | DeepSeek V4.1 Flash (hosted ref) | `omp` | **97.25** | **96.76** | **79** (89 / 90 / 58) | 3 (1 fix) | — | — | — | — | — | — | 17m 39s |
+| **#5** | Qwen4-35B-A3B IQ4R-V4 (Radiance 2.11.0) | `omp` | **94.60** | **95.41** | **72** (74 / 68 / 75) | 2 (0 fix) | 93.3% | 191.2 | — | 117,470 | 38.60 | 0 MiB | 10m 57s |
+| *#6* | *NemoChonk-95B EXL3 (pre-fix timeout baseline)* | `omp` | *64.55* | *67.14* | *27 (12 / 28 / 42)* | *1 (timeout)* | *89.7%* | *65.3* | *57.8%* | *21,082* | *26.81* | *+5,210 MiB* | *10m 04s* |
 
-## Head-to-head results (`incident-warroom`, `medium` effort)
+*\*Predated the `expert_stats` cache-mount fix; in Benchmark 2 below, the same 256K container averaged `106.6 tok/s` (`+35.8%`).*
 
-| Rank | Model & Engine | ACP | Overall | Workflow | Func | Auto | Design | Creative | Engine | Inputs | Warm Cache | Decode t/s | Draft % | Peak Ctx | GPU Wh | Swap Δ | Wall |
-|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
-| 1 | Glimmer 1.5 30B EXL3-KFC `3.35bpw` (ExLlamaV3) | `omp` | **100.0** | **100.0** | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | 2 (0 fix) | 98.3% | 150.7 | 42.2% | 71,075 | 25.96 | 0 MiB | 6m 16s |
-| 1= | NemoChonk-Nano-95B EXL3 `SC2.60bpw` (256K, fixed proxy + single-stream) | `omp` | **100.0** | **100.0** | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | 2 (0 fix) | 98.6% | 78.5 | 64.8% | 109,511 | 47.60 | 0 MiB | 15m 47s |
-| 3 | DeepSeek V4.1 Flash (hosted ref) | `omp` | **98.0** | **97.7** | 100.0 | 90.0 | 100.0 | 100.0 | 100.0 | 3 (1 fix) | — | — | — | — | — | — | 17m 39s |
-| 4 | Qwen4-35B-A3B IQ4R-V4 (Radiance 2.11.0) | `omp` | **95.5** | **96.5** | 100.0 | 100.0 | 100.0 | 80.0 | 90.0 | 2 (0 fix) | 93.3% | 191.2 | — | 117,470 | 38.60 | 0 MiB | 10m 57s |
-| 5 | Glimmer 1.5 30B EXL3-KFC `3.35bpw` (ExLlamaV3) | `opencode` | **94.0** | **92.9** | 100.0 | 70.0 | 100.0 | 100.0 | 100.0 | 3 (1 fix) | 98.7% | 159.4 | 46.7% | 90,740 | 32.66 | 0 MiB | 8m 18s |
-| *ref* | *NemoChonk-Nano-95B EXL3 `SC2.60bpw` (pre-fix baseline)* | `omp` | *67.3* | *70.4* | *67.6* | *83.0* | *66.0* | *65.0* | *49.9* | *1 (timeout)* | *89.7%* | *65.3* | *57.8%* | *21,082* | *26.81* | *+5,210 MiB* | *10m 04s* |
+## Benchmark 2: `design-studio` (ChromaLab + Taste Skill v2.6, `medium` effort)
 
-## Key takeaways
+Design-heavy WCAG 2.1 contrast & token studio with isolated Taste Skill `v2.6.0` attached to every workspace, plus a dynamic Turn 2 color-vision deficiency (CVD) simulator + preset diff + undo/redo pivot.
 
-1. **Both local `Glimmer 1.5 30B` and fixed `NemoChonk-95B` hit `100.0/100`, beating the hosted DeepSeek V4.1 Flash reference (`98.0/100`)**:
-   - **Glimmer 1.5 EXL3 (`omp`)** is the clear daily speed/efficiency winner: **6m 16s** (`2.8×` faster than DeepSeek REF), **`25.96 Wh`**, `0` recovery nudges, `98.3%` warm prefix cache, `0` swap.
-   - **NemoChonk-Nano-95B EXL3 (`omp`, post-fix)** delivered the richest visual polish of the cohort and still beat DeepSeek REF on both score (`100.0` vs `98.0`), inputs (`2` vs `3`), and wall time (`15m 47s` vs `17m 39s`), scaling cleanly to **`109,511` prompt tokens** at **`98.6%` warm cache**, **`64.8%` MTP draft acceptance**, **`0.51 s` TTFT p50**, and **`0 MiB` swap**.
-2. **Qwen4-35B-A3B on Radiance (`omp`) delivered the fastest raw decode (`191.2 tok/s`) and `95.5/100`**: Loaded in `6.2 s`, scaled cleanly to **117,470 prompt tokens** with `0 MiB` swap growth and `0.54 s` median TTFT, finishing in 2 inputs with 0 recovery nudges (only 1 `max_tokens` truncation and no dedicated postmortem export button).
-3. **Both ACP harnesses (`omp` and `opencode`) preserved ExLlamaV3 prefix caching**: Running the identical `glimmer-1.5-30b` backend through `omp` vs `opencode acp --pure` achieved **98.3%** vs **98.7%** warm prefix cache with **0 cache busts** on both. `omp` finished 24% faster with 0 recovery nudges because its built-in browser verification caught a first-render DOM edge case before Turn 2 ended (`opencode --pure` fixed it cleanly on the first recovery nudge).
-4. **How live `llama-swap` forensics fixed NemoChonk (`67.3 → 100.0`) and eliminated hotswap RAM paging (`+5.1 GiB → 0 MiB`)**:
-   - The initial `67.3/100` run was caused by three fixable infra issues: (a) missing `reasoning_budget_tokens=6144` wrap-up on `low`/`medium` effort (two turns hit `13K–16K` tokens and truncated tool-call JSON), (b) spawning a concurrent `task` subagent against a `batch=1` single-GPU server (`159–207 s` queue stalls + KV eviction + 11 proxy disconnects), and (c) Ubuntu's default `vm.swappiness=60` swapping out active MoE expert RAM instead of dropping `21.5 GiB` of stale safetensors file page cache left by the outgoing model.
-   - Setting `vm.swappiness = 1` + `vm.vfs_cache_pressure = 150` and calling `posix_fadvise(POSIX_FADV_DONTNEED)` on outgoing model files before container launch kept host swap growth at **`+0 MiB`** across three consecutive `NemoChonk-95B (256K) ↔ Glimmer 1.5 (256K)` hotswaps on 32 GB RAM (`5,913 MiB` RAM still available with NemoChonk loaded).
+| Blind Rank | Model & Engine | ACP | Blended Overall | Workflow | Blind Panel (Taste / Creat / Arch) | Inputs | Warm Cache | Decode t/s | Draft % | Peak Ctx | GPU Wh | Swap Δ | Wall |
+|---:|---|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **#1** | DeepSeek V4.1 Flash (hosted ref) | `omp` | **97.80** | **97.41** | **88** (93 / 92 / 78) | 2 (0 fix) | — | — | — | — | — | — | 23m 57s |
+| **#2** | NemoChonk-95B EXL3 `SC2.60bpw` (256K, balanced `expert_stats`) | `omp` | **95.10** | **96.00** | **87** (83 / 84 / 93) | 2 (0 fix) | 98.1% | 106.6 | 61.0% | 131,022 | 57.19 | 0 MiB | 17m 14s |
+| **#3** | Glimmer 1.5 30B EXL3-KFC `3.35bpw` (ExLlamaV3) | `omp` | **96.65** | **96.06** | **69** (61 / 82 / 64) | 3 (1 fix) | 98.7% | 146.2 | 41.2% | 80,435 | 32.94 | 0 MiB | 8m 31s |
+| **#4** | Qwen4-35B-A3B IQ4R-V4 (Radiance 2.11.0, `24K` cap) | `omp` | **82.75** | **86.41** | **66** (70 / 52 / 76) | 1 (timeout) | 92.6% | 174.2 | — | 173,958 | 60.84 | 0 MiB | 15m 04s |
+
+## Key takeaways across both benchmarks
+
+1. **Daily speed & engineering economy winner — `Glimmer 1.5 30B` (`omp`)**: Fastest on both benchmarks (`6m 16s` / `25.96 Wh` on PulseDeck; `8m 31s` / `32.94 Wh` on ChromaLab), `98.3–98.7%` warm prefix cache, `146–151 t/s`, `0` engine anomalies, and #1 architecture restraint on PulseDeck (`708` LOC).
+2. **Local visual taste & architecture winner — `NemoChonk-95B` (`omp`, post-fix)**: Ranked **#1 Blind Panel (`89`) on PulseDeck** (beating DeepSeek REF `79`) and **#2 Blind Panel (`87`) on ChromaLab** (1 point behind DeepSeek REF `88`, with `3.7×` leaner code: `1,898` vs `7,074` LOC and `6m 43s` faster wall time).
+3. **Fastest long-context engine — `Qwen4-35B-A3B` on Radiance**: Averaged `191.2 t/s` (`117K` ctx) and `174.2 t/s` (`174K` ctx) with `0 MiB` swap; on ChromaLab it got caught looping Taste Skill's `look.mjs` script until the 900s Turn 1 cap.
+4. **Multi-ACP parity (`omp` vs `opencode`)**: Both harnesses kept ExLlamaV3 prefix caching rock-solid (`98.3%` vs `98.7%`, `0` cache busts). `omp` finished 24% faster with 0 recovery nudges because its built-in browser tool let Glimmer visually catch a first-render DOM bug during Turn 2.
+5. **Production engine wins uncovered by DevBench forensics**:
+   - **Fixed `expert_stats` container cache mount (`+35.8%` to `+41.1%` free decode speedup)**: Mounting the directory holding `exllamav3/expert_stats/6cd1c94766a48822.json` enabled heterogeneous per-layer placement (`EXL3_MOE_SPLIT_BALANCE=1`), lifting `nemochonk-95b-fast` (`128K`) from **`75.5 → 106.5 tok/s`** and full 17-minute `256K` DevBench decode from **`78.5 → 106.6 tok/s`**.
+   - **Zero-swap hotswitching on 32 GB RAM (`+5.1 GiB → 0 MiB`)**: Setting `vm.swappiness = 1` + `vm.vfs_cache_pressure = 150` and calling `os.posix_fadvise(..., POSIX_FADV_DONTNEED)` on outgoing model files before container launch kept swap growth at **`+0 MiB`** across back-to-back `NemoChonk-95B ↔ Glimmer 1.5 ↔ Qwen4` hotswaps (`5.9–6.8 GiB` RAM free with NemoChonk loaded).
+   - **NemoChonk proxy & `batch=1` guardrails**: Applying `reasoning_budget_tokens=6144` wrap-up across all efforts + catching `BrokenPipeError` + avoiding concurrent `task` subagents on `batch=1` lifted NemoChonk from `64.55` (timeout) to **`98.95`** (#1 Blind Panel).
+
+## Running DevBench yourself
+
+Requirements: Python 3.10+, Bun, Google Chrome/Chromium, `omp` and/or `opencode`, and an OpenAI-compatible `llama-swap` endpoint (default `http://127.0.0.1:18081/v1`, override with `--base-url`).
+
+```bash
+# 1. Check dependencies & live llama-swap models
+./devbench/cli.py --base-url http://127.0.0.1:18081/v1 doctor
+./devbench/cli.py --base-url http://127.0.0.1:18081/v1 list
+
+# 2. (Optional) Fetch isolated Taste Skill v2.6.0 for design-studio runs
+./devbench/scripts/fetch_taste_skill.sh
+
+# 3. Run PulseDeck (full-stack + ops UI) or ChromaLab (design-studio + Taste Skill v2.6)
+./devbench/cli.py --base-url http://127.0.0.1:18081/v1 run \
+  --models glimmer-1.5-30b,nemochonk-95b,qwen4-35b-a3b \
+  --acps omp \
+  --scenario incident-warroom \
+  --thinking medium
+
+./devbench/cli.py --base-url http://127.0.0.1:18081/v1 run \
+  --models glimmer-1.5-30b,nemochonk-95b,qwen4-35b-a3b \
+  --acps omp \
+  --scenario design-studio \
+  --taste-skill \
+  --thinking medium
+
+# 4. Run anonymized vision-assisted blind judge panel across a scenario
+./devbench/cli.py judge --panel-scenario design-studio --apply
+
+# 5. Run the harness self-test suite (offline mock ACP + telemetry + starter probes)
+python3 -m unittest discover -s devbench/tests -v
+```

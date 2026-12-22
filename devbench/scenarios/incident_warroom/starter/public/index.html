@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PulseDeck (MVP)</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <h1>PulseDeck Incidents</h1>
+    <form id="new-form">
+      <input id="title" placeholder="Title" required />
+      <select id="severity">
+        <option value="sev1">sev1</option>
+        <option value="sev2">sev2</option>
+        <option value="sev3" selected>sev3</option>
+        <option value="sev4">sev4</option>
+      </select>
+      <input id="service" placeholder="Service" value="core-api" />
+      <button type="submit">Add</button>
+    </form>
+    <ul id="list"></ul>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

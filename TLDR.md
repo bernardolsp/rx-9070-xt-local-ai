@@ -89,17 +89,28 @@ Earlier thinking-disabled controls (excluded from coding recommendations): `qwen
 
 Keep exact ID lookups backed by a search tool. Every long Radiance reply wrapped JSON in Markdown fences.
 
-## Interactive Multi-ACP Full-Stack Benchmark ([DevBench](devbench/README.md), `incident-warroom`, `medium` effort)
+## Interactive Multi-ACP Benchmarks + Vision Blind Judge ([DevBench](devbench/README.md), `medium` effort)
 
-| Model & Engine | ACP | Overall | Workflow | Inputs | Warm Cache | Decode t/s | GPU Wh | Wall |
+**PulseDeck (`incident-warroom`) — Full-Stack + Ops UI ([CSV](devbench/runs.csv)):**
+
+| Model & Engine | ACP | Blended | Blind Panel | Inputs | Warm Cache | Decode t/s | GPU Wh | Wall |
 |---|---|---:|---:|---|---:|---:|---:|---:|
-| Glimmer 1.5 30B EXL3-KFC `3.35bpw` (ExLlamaV3) | `omp` | 100.0 | 100.0 | 2 (0 fix) | 98.3% | 150.7 | 25.96 | 6m 16s |
-| NemoChonk-Nano-95B EXL3 `SC2.60bpw` (256K, fixed) | `omp` | 100.0 | 100.0 | 2 (0 fix) | 98.6% | 78.5 | 47.60 | 15m 47s |
-| DeepSeek V4.1 Flash (hosted ref) | `omp` | 98.0 | 97.7 | 3 (1 fix) | — | — | — | 17m 39s |
-| Qwen4-35B-A3B IQ4R-V4 (Radiance 2.11.0) | `omp` | 95.5 | 96.5 | 2 (0 fix) | 93.3% | 191.2 | 38.60 | 10m 57s |
-| Glimmer 1.5 30B EXL3-KFC `3.35bpw` (ExLlamaV3) | `opencode` | 94.0 | 92.9 | 3 (1 fix) | 98.7% | 159.4 | 32.66 | 8m 18s |
+| NemoChonk-95B EXL3 `SC2.60bpw` (256K, post-fix) | `omp` | 98.95 | #1 (89) | 2 (0 fix) | 98.6% | 78.5 | 47.60 | 15m 47s |
+| Glimmer 1.5 30B EXL3-KFC `3.35bpw` (ExLlamaV3) | `omp` | 98.35 | #2 (81) | 2 (0 fix) | 98.3% | 150.7 | 25.96 | 6m 16s |
+| Glimmer 1.5 30B EXL3-KFC `3.35bpw` (ExLlamaV3) | `opencode` | 92.80 | #3 (80) | 3 (1 fix) | 98.7% | 159.4 | 32.66 | 8m 18s |
+| DeepSeek V4.1 Flash (hosted ref) | `omp` | 97.25 | #4 (79) | 3 (1 fix) | — | — | — | 17m 39s |
+| Qwen4-35B-A3B IQ4R-V4 (Radiance 2.11.0) | `omp` | 94.60 | #5 (72) | 2 (0 fix) | 93.3% | 191.2 | 38.60 | 10m 57s |
 
-Both `omp` and `opencode` preserved ExLlamaV3 prefix caching (`98.3%` / `98.7%`, 0 cache busts). After fixing `reasoning_budget_tokens=6144` across all efforts, keeping `batch=1` single-stream, and tuning `vm.swappiness=1` + `posix_fadvise(POSIX_FADV_DONTNEED)` page-cache reclaim, NemoChonk jumped from `67.3 → 100.0` with **`0 MiB` swap growth** across live `NemoChonk ↔ Glimmer` hotswaps on 32 GB RAM.
+**ChromaLab (`design-studio` + Taste Skill v2.6) — WCAG & Design Craft ([CSV](devbench/design-studio-runs.csv)):**
+
+| Model & Engine | ACP | Blended | Blind Panel | Inputs | Warm Cache | Decode t/s | GPU Wh | Wall |
+|---|---|---:|---:|---|---:|---:|---:|---:|
+| DeepSeek V4.1 Flash (hosted ref) | `omp` | 97.80 | #1 (88) | 2 (0 fix) | — | — | — | 23m 57s |
+| NemoChonk-95B EXL3 `SC2.60bpw` (256K, balanced) | `omp` | 95.10 | #2 (87) | 2 (0 fix) | 98.1% | 106.6 | 57.19 | 17m 14s |
+| Glimmer 1.5 30B EXL3-KFC `3.35bpw` (ExLlamaV3) | `omp` | 96.65 | #3 (69) | 3 (1 fix) | 98.7% | 146.2 | 32.94 | 8m 31s |
+| Qwen4-35B-A3B IQ4R-V4 (Radiance 2.11.0, `24K` cap) | `omp` | 82.75 | #4 (66) | 1 (timeout) | 92.6% | 174.2 | 60.84 | 15m 04s |
+
+Both `omp` and `opencode` preserved ExLlamaV3 prefix caching (`98.3%` / `98.7%`, 0 cache busts). Fixing NemoChonk's `expert_stats` container cache mount lifted real decode from `78.5 → 106.6 tok/s` (`+35.8%`, `106.5 tok/s` on `128K` fast profile), and `vm.swappiness=1` + `posix_fadvise(POSIX_FADV_DONTNEED)` kept host swap growth at **`+0 MiB`** across live hotswaps on 32 GB RAM.
 
 ## Per-model folders
 
