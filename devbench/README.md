@@ -41,6 +41,18 @@ Design-heavy WCAG 2.1 contrast & token studio with isolated Taste Skill `v2.6.0`
 | **#3** | Glimmer 1.5 30B EXL3-KFC `3.35bpw` (ExLlamaV3) | `omp` | **96.65** | **96.06** | **69** (61 / 82 / 64) | 3 (1 fix) | 98.7% | 146.2 | 41.2% | 80,435 | 32.94 | 0 MiB | 8m 31s |
 | **#4** | Qwen4-35B-A3B IQ4R-V4 (Radiance 2.11.0, `24K` cap) | `omp` | **82.75** | **86.41** | **66** (70 / 52 / 76) | 1 (timeout) | 92.6% | 174.2 | — | 173,958 | 60.84 | 0 MiB | 15m 04s |
 
+## Multi-Agent Continuous Batching (`N = 1, 2, 3` + Live Parallel ACP)
+
+Unlocking continuous batching on a single 16 GB RX 9070 XT (`Qwen4` Radiance: `max-num-seqs: 3`, `long-prefill-token-threshold: 512`, `mixed-step-target-ms: 80`; `Glimmer` EXL3: `max_batch_size: 2`, `192K` ctx, `shared_chunk_size: 512`, `prefill_cooldown: 4`, `output_chunking: true`; `NemoChonk-Fast` EXL3: `BATCH=2`, `128K`, `SPLIT=360`) scales cleanly across 2–3 concurrent coding agents with **`0 MiB` host swap** ([`concurrency-runs.csv`](concurrency-runs.csv)):
+
+| Model & Engine | Slots | N=1 Solo | N=2 Per-Agent | N=2 Agg (Gain) | N=3 Agg (Gain) | 20K Grep Stutter (Agent A / max ITL) | Peak VRAM | Swap Δ |
+|---|---|---:|---:|---:|---:|---|---:|---:|
+| **Qwen4-35B-A3B** (Radiance 2.11) | `3` | 175.7 t/s | **136.7–183.5 t/s** | **231.1 t/s (`+54.5%`)** | **178.8 t/s (`+19.5%`)** | **149.9 t/s / `144 ms`** | 15,965 MiB | 0 MiB |
+| **NemoChonk-95B-Fast** (EXL3 128K) | `2` | 94.9 t/s | **61.8–62.8 t/s** | **110.6 t/s (`+39.1%`)** | 107.2 t/s (`+34.9%`, 2+1q) | 36.7 t/s / `1,621 ms` | 15,504 MiB | 0 MiB |
+| **Glimmer 1.5 30B** (EXL3 192K, 1800t) | `2` | 94.7 t/s | **63.8–77.1 t/s** | **118.9 t/s (`+27.7%`)** | 106.1 t/s (`+13.9%`, 2+1q) | **70.0 t/s / `437 ms`** | 15,628 MiB | 0 MiB |
+
+**Real 2-agent parallel ACP proof (`glimmer-1.5-30b`, `max_batch_size: 2`)**: Running two independent `omp --mode=acp` agents simultaneously on the same RX 9070 XT — Agent A building **PulseDeck** (`incident-warroom`) and Agent B building **ChromaLab** (`design-studio` + Taste Skill v2.6) — finished **both** at **`100.0` Functional & `100.0` Autonomy (`2` inputs, `0` recovery nudges each)** in **`8m 52s` (`532 s`) vs `14m 47s` (`886.7 s`) sequential (`1.67×` real end-to-end speedup)**, using **`-30.8%` less total GPU energy** (`40.76 Wh` vs `58.90 Wh`), **`98.0–98.3%` shared prefix cache**, **`15,672 MiB` peak VRAM**, and **`0 MiB` swap**.
+
 ## Key takeaways across both benchmarks
 
 1. **Daily speed & engineering economy winner — `Glimmer 1.5 30B` (`omp`)**: Fastest on both benchmarks (`6m 16s` / `25.96 Wh` on PulseDeck; `8m 31s` / `32.94 Wh` on ChromaLab), `98.3–98.7%` warm prefix cache, `146–151 t/s`, `0` engine anomalies, and #1 architecture restraint on PulseDeck (`708` LOC).

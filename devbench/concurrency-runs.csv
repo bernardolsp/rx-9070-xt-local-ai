@@ -1,0 +1,10 @@
+model,engine,config,concurrency,ok_count,per_agent_tps_min,per_agent_tps_max,per_agent_tps_mean,agg_tps,gain_vs_solo_pct,ttft_p50_s,itl_p95_ms,staggered_20k_agent_a_tps,staggered_20k_max_stutter_ms,peak_vram_mib,swap_delta_mib
+qwen4-35b-a3b,Radiance 2.11.0,"max-num-seqs=3; long-prefill=512; mixed-step=80ms",1,1/1,175.65,175.65,175.65,149.60,0.0,0.544,22.04,149.85,144.21,15963.1,0.0
+qwen4-35b-a3b,Radiance 2.11.0,"max-num-seqs=3; long-prefill=512; mixed-step=80ms",2,2/2,136.74,183.49,160.12,231.13,54.5,1.168,17.92,149.85,144.21,15965.1,0.0
+qwen4-35b-a3b,Radiance 2.11.0,"max-num-seqs=3; long-prefill=512; mixed-step=80ms",3,3/3,131.82,169.62,145.36,178.84,19.5,5.139,65.48,149.85,144.21,15965.1,0.0
+nemochonk-95b-fast,ExLlamaV3 SC2.60bpw 128K,"BATCH=2; SPLIT=360; CHUNK=2048; balanced expert_stats",1,1/1,94.90,94.90,94.90,79.46,0.0,1.125,24.01,36.71,1620.82,15480.0,0.0
+nemochonk-95b-fast,ExLlamaV3 SC2.60bpw 128K,"BATCH=2; SPLIT=360; CHUNK=2048; balanced expert_stats",2,2/2,61.82,62.79,62.30,110.56,39.1,1.066,40.02,36.71,1620.82,15496.1,0.0
+nemochonk-95b-fast,ExLlamaV3 SC2.60bpw 128K,"BATCH=2; SPLIT=360; CHUNK=2048; balanced expert_stats (2 active+1 queued)",3,3/3,58.97,100.69,73.45,107.16,34.9,0.842,41.29,36.71,1620.82,15504.1,0.0
+glimmer-1.5-30b,ExLlamaV3-KFC 3.35bpw 192K,"max_batch_size=2; shared_chunk=512; cooldown=4; max_tokens=1800",1,1/1,94.70,94.70,94.70,93.12,0.0,0.320,46.75,69.98,437.24,15627.5,0.0
+glimmer-1.5-30b,ExLlamaV3-KFC 3.35bpw 192K,"max_batch_size=2; shared_chunk=512; cooldown=4; max_tokens=1800",2,2/2,63.84,77.10,70.47,118.90,27.7,2.081,49.69,69.98,437.24,15627.7,0.0
+glimmer-1.5-30b,ExLlamaV3-KFC 3.35bpw 192K,"max_batch_size=2; shared_chunk=512; cooldown=4 (2 active+1 queued)",3,3/3,49.33,73.17,64.21,106.10,13.9,0.578,49.69,69.98,437.24,15627.9,0.0

@@ -30,6 +30,7 @@
 !/devbench/cli.py
 !/devbench/runs.csv
 !/devbench/design-studio-runs.csv
+!/devbench/concurrency-runs.csv
 !/devbench/devbench_pkg/
 !/devbench/devbench_pkg/*.py
 !/devbench/devbench_pkg/*.ts
@@ -43,5 +44,6 @@
 !/devbench/scenarios/**/*.json
 !/devbench/scripts/
 !/devbench/scripts/*.sh
+!/devbench/scripts/*.py
 !/devbench/tests/
 !/devbench/tests/*.py

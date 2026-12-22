@@ -112,6 +112,8 @@ Keep exact ID lookups backed by a search tool. Every long Radiance reply wrapped
 
 Both `omp` and `opencode` preserved ExLlamaV3 prefix caching (`98.3%` / `98.7%`, 0 cache busts). Fixing NemoChonk's `expert_stats` container cache mount lifted real decode from `78.5 → 106.6 tok/s` (`+35.8%`, `106.5 tok/s` on `128K` fast profile), and `vm.swappiness=1` + `posix_fadvise(POSIX_FADV_DONTNEED)` kept host swap growth at **`+0 MiB`** across live hotswaps on 32 GB RAM.
 
+**Multi-agent continuous batching (`1.67×` real parallel ACP speedup, [CSV](devbench/concurrency-runs.csv)):** Unlocking 2–3 concurrent slots on one 16 GB RX 9070 XT lifted **Qwen4 Radiance to `231.1 t/s` agg (`+54.5%` at N=2, `144 ms` max stutter under 20K grep)**, **NemoChonk-Fast to `110.6 t/s` (`+39.1%`)**, and **Glimmer EXL3 to `118.9 t/s` (`+27.7%`)** with `0 MiB` swap. Two real `omp` ACP agents building PulseDeck + ChromaLab simultaneously on `glimmer-1.5-30b` completed both at `100/100` functional (`0` recovery nudges) in **`8m 52s` vs `14m 47s` sequential (`1.67×` faster, `-30.8%` GPU Wh)**.
+
 ## Per-model folders
 
 - [models/README.md](models/README.md)
