@@ -89,6 +89,18 @@ Earlier thinking-disabled controls (excluded from coding recommendations): `qwen
 
 Keep exact ID lookups backed by a search tool. Every long Radiance reply wrapped JSON in Markdown fences.
 
+## Interactive Multi-ACP Full-Stack Benchmark ([DevBench](devbench/README.md), `incident-warroom`, `medium` effort)
+
+| Model & Engine | ACP | Overall | Workflow | Inputs | Warm Cache | Decode t/s | GPU Wh | Wall |
+|---|---|---:|---:|---|---:|---:|---:|---:|
+| Glimmer 1.5 30B EXL3-KFC `3.35bpw` (ExLlamaV3) | `omp` | 100.0 | 100.0 | 2 (0 fix) | 98.3% | 150.7 | 25.96 | 6m 16s |
+| DeepSeek V4.1 Flash (hosted ref) | `omp` | 98.0 | 97.7 | 3 (1 fix) | — | — | — | 17m 39s |
+| Qwen4-35B-A3B IQ4R-V4 (Radiance 2.11.0) | `omp` | 95.5 | 96.5 | 2 (0 fix) | 93.3% | 191.2 | 38.60 | 10m 57s |
+| Glimmer 1.5 30B EXL3-KFC `3.35bpw` (ExLlamaV3) | `opencode` | 94.0 | 92.9 | 3 (1 fix) | 98.7% | 159.4 | 32.66 | 8m 18s |
+| NemoChonk-Nano-95B EXL3 `SC2.60bpw` (256K) | `omp` | 67.3 | 70.4 | 1 (timeout) | 89.7% | 65.3 | 26.81 | 10m 04s |
+
+Both `omp` and `opencode` preserved ExLlamaV3 prefix caching (`98.3%` / `98.7%`, 0 cache busts). Glimmer 1.5 EXL3 and Qwen4 Radiance ran with `0 MiB` swap growth; NemoChonk `256k` pushed `+5.1 GiB` into host swap during hotswap load and hit Turn 1 timeout.
+
 ## Per-model folders
 
 - [models/README.md](models/README.md)
