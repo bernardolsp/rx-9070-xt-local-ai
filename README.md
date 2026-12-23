@@ -2,15 +2,18 @@
 
 Local coding and DevOps/SRE benchmarks on **one 16 GB Radeon RX 9070 XT (`gfx1201`) + Ryzen 5 7600X + 32 GB DDR5-6000** (Ubuntu 26.04.1, one model active at a time).
 
+![Single 16 GB AMD RX 9070 XT Local AI Stack — Measured Benchmarks](assets/rx9070xt-summary.png)
+
 ## TL;DR — Best-Effort Runs
 
 | Model & Engine | Best Effort / Cap | Context | Decode t/s | Prefill t/s | [Coding + Infra (`infra-code-v1`)](models/infra-code-bench.md) | Headline Benchmarks |
 |---|---|---:|---:|---:|---|---|
-| [**Glimmer 1.5 30B EXL3-KFC `3.35bpw`**](models/muse-glimmer-1.5-30b/exl3-256k.md) (ExLlamaV3 RDNA4) | **`medium`** · `low` | **256K** | **126.8–154.4** (269 peak) | **1,471** (120K) | **100/100 (`medium`)** · 99/100 (`low`) | **4/4 exact 120K & 245K Fieldpost** |
+| [**Glimmer 1.5 30B `IQ4R-S-V4 i8head`**](models/muse-glimmer-1.5-30b/radiance-iq4r.md) (Radiance `v2.13.0` + `rotkv`, **3× parallel**) | **`medium`** · `low` | **624K (`i6r`) · 925K (`i4r`, ~1M)** | **189–271** (**218–286** 3-seq · **92–98** prose · **81–94 @ 600K–750K**) | **969** (`120K`) | **100/100 (`medium`, 86.0 s)** | **Default + `~1M`:** **100% 350K** exact, `3.5 s` load, `0` swap |
+| [**NemoChonk-Nano-95B `IQ2R-XL`**](patches/recipes/nemochonk-radiance-384k-fp8.yaml) (Radiance `v2.13.0` `#1561`/`#1685`) | **`low` / `6K` budget** | **384K** `FP8` (**512K–768K** `kv-stream`) | **108–128** (**98.3** prose · **45 @ 500K**) | **4,234–4,964** (`28s` @ `120K`) | **100/100** (`10/10` perfect) | **100% `120K` & `245K`** exact (`2.3×` faster prefill), `0` swap |
+| [**NemoChonk-Nano-95B EXL3 `SC2.60bpw`**](models/nemochonk-nano-95b/exllamav3-rdna4.md) (ExLlamaV3 RDNA4) | `low` / `16K` · `high` / `6K` | 128K–256K | **106.7–127.9** (139.6 peak) | **2,321** (39K) | **100/100 in 241.7 s** (**50/50** Infra) | **Openbot #1 (76.5/100, 27m 53s)** · **DevBench 87–89** |
+| [**Glimmer 1.5 30B EXL3-KFC `3.35bpw`**](models/muse-glimmer-1.5-30b/exl3-256k.md) (ExLlamaV3 RDNA4) | **`medium`** · `low` | **256K** | **126.8–154.4** (269 peak) | **1,471** (120K) | **100/100 (`medium`)** · 99/100 (`low`) | EXL3 fallback (`batch=2`, **4/4 exact 120K & 245K**, Tree-16) |
 | [**Glimmer 1.5 30B Abliterated `3.50bpw-KV8`**](models/muse-glimmer-1.5-30b/exl3-256k.md) (ExLlamaV3 RDNA4) | `low` · `medium` | **256K** | **134.5–152.8** (292 peak) | **1,467** (120K) | **99/100** (`65.5 s` @ `low`) | Workday **8/8** (`168/168`) · **0/6** refusals |
-| [**Glimmer 1.5 30B IQ4R Turbo**](models/muse-glimmer-1.5-30b/radiance-iq4r.md) (Radiance HIP, Stock/Uncens.) | **`medium`** · `low` / `4K` | 65K | **206.6–229.7** (435.5 @ 60K) | **1,045–1,123** | **100/100 (`medium`, 83.9 s)** · 99/100 (`43.6 s`) | Workday **8/8** (`168/168`) in **83.8–85.2 s** |
-| [**NemoChonk-Nano-95B EXL3 `SC2.60bpw`**](models/nemochonk-nano-95b/exllamav3-rdna4.md) (ExLlamaV3 RDNA4) | `low` / `16K` · `high` / `6K` | 128K–256K | **106.7–127.9** (139.6 peak) | **2,321** (39K) | **100/100 in 241.7 s** (**50/50** Infra) | **Openbot #1 (76.5/100, 27m 53s)** · **144/144** coding |
-| [**Qwen4-35B-A3B IQ4R-V4**](models/qwen4-35b-a3b/radiance-iq4r-v4.md) (Radiance HIP) | `low` / `16K` | 307K–400K | **254.3** (271.5 short) | **8,435** (16K) | **99/100 in 96.3 s** (`2.2×` slower wall than Glimmer) | Openbot **72.5/100** (23m 42s) · **400K** in 67.2 s |
+| [**Qwen4-35B-A3B IQ4R-V4**](models/qwen4-35b-a3b/radiance-iq4r-v4.md) (Radiance `v2.13.0`) | `low` / `high` | 307K–400K | **222–254** (**172–207** prose) | **8,435** (16K) | **99/100 in 96.3 s** | Openbot **72.5/100** · `#1573` `high` fixed (`220 t/s`) |
 
 > **Key rule on thinking budgets:** for **Glimmer 1.5**, **`medium` (`strength=32`, no hard cap)** hits **`100/100` in `83.9 s`** (`3.0×` faster than unbounded `high`). For **NemoChonk**, keep `low` + `16K` uncapped (`100/100`, `241.7 s`), or pair `high` with TabbyAPI `reasoning_budget_tokens=6144` + wrap-up (`100/100`, `-20.5%` s). For **Qwen4**, upgrading to **Radiance `v2.13.0`** fixes the `#1573` `high`-effort loop (`220.2 t/s` clean); on older `v2.11.0`, stay on `low` + `16K` (`99/100`, `96.3 s`). See [SAMPLING.md](SAMPLING.md).
 
