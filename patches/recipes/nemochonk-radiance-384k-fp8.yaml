@@ -1,3 +1,7 @@
+# Optional RAM-resident Pixtral Vision (0 B VRAM, needs -DRAD_WITH_FFMPEG=ON):
+#   Set max-model-len: 327680, host-pool-mib: 18688, mm-max-patches: 1536, vision-tower-placement: ram
+#   (loads the 3.11 GiB Pixtral vision tower in host RAM with zero swap on 32 GB RAM).
+# Optional 512K-768K sparse RAM KV mirror: set kv-streaming: on + max-model-len: 786432.
 # Radiance v2.13.0 (+ PRs #1561 & #1685) recipe for NemoChonk-Nano-95B IQ2R-XL + MTP
 # Fits 16 GB RX 9070 XT + 32 GB DDR5 RAM with 393,328 tokens of FULL FP8 KV and ZERO swap!
 #

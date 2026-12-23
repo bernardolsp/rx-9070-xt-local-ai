@@ -1,3 +1,6 @@
+# Optional RAM-resident Vision (0 B VRAM, needs -DRAD_WITH_FFMPEG=ON):
+#   Remove mm-max-patches: 0 and set mm-max-patches: 4096 + vision-tower-placement: ram
+#   (gives 547,648 tokens on i6r or 812,032 tokens on i4r with 1.65 GiB INT8 Vision in RAM).
 # Radiance v2.13.0 + turbo + rotkv recipe: Muse Glimmer 1.5 30B (655K i6r KV on 16 GB RX 9070 XT)
 # Quant: dannybastos/Muse-Glimmer-1.5-30B-IQ4R-S-V4-DFlash2-Radiance (muse15-iq4r-s-v4-i8head.rad)
 # Launch:

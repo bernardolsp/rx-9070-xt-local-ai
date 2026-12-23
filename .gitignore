@@ -59,3 +59,8 @@
 !/deep-eng/deep_eng_bench.py
 !/deep-eng/deep_eng/
 !/deep-eng/deep_eng/*.py
+!/deep-eng-v2/
+!/deep-eng-v2/README.md
+!/deep-eng-v2/deep_eng_v2_bench.py
+!/deep-eng-v2/deep_eng_v2/
+!/deep-eng-v2/deep_eng_v2/*.py
