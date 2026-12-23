@@ -1,0 +1,1184 @@
+--- a/exllamav3/exllamav3_ext/bindings.cpp
++++ b/exllamav3/exllamav3_ext/bindings.cpp
+@@ -442,7 +442,7 @@
+           py::arg("block_table"), py::arg("cache_seqlens"),
+           py::arg("out"), py::arg("gate") = c10::nullopt,
+           py::arg("partial_o") = c10::nullopt, py::arg("partial_ml") = c10::nullopt,
+-          py::arg("page_size") = 256, py::arg("bits") = 4,
++          py::arg("page_size") = 256, py::arg("k_bits") = 4, py::arg("v_bits") = 4,
+           py::arg("sm_scale") = 0.08838834764831845f,
+           py::arg("window_left") = -1, py::arg("num_splits") = 0,
+           py::arg("max_kv_len") = 0, py::arg("tree_meta") = c10::nullopt);
+--- a/exllamav3/exllamav3_ext/libtorch/attention.cpp
++++ b/exllamav3/exllamav3_ext/libtorch/attention.cpp
+@@ -824,6 +824,16 @@
+     }
+ }
+ 
++void BC_Attention::set_rope_inv_freq64(c10::optional<at::Tensor> f)
++{
++    inv_freq64 = std::move(f);
++    if (inv_freq64)
++    {
++        TORCH_CHECK(inv_freq64.value().dtype() == at::kDouble && inv_freq64.value().is_contiguous(),
++                    "BC_Attention: rope inv_freq64 must be a contiguous float64 tensor");
++    }
++}
++
+ void BC_Attention::set_hip_qattn
+ (
+     float sm_scale,
+@@ -1143,7 +1153,8 @@
+     if (inv_freq)
+     {
+         c10::optional<at::Tensor> out_k4 = s.k4;
+-        const at::Tensor& ivf = inv_freq_override ? inv_freq_override.value() : inv_freq.value();
++        const at::Tensor& ivf = inv_freq_override ? inv_freq_override.value()
++                              : (inv_freq64 ? inv_freq64.value() : inv_freq.value());
+         rope_gr(s.q4, s.q4, s.k4, out_k4, ivf, (uint32_t) position, positions, position_ids, rope_style,
+                 attn_factor, q_norm, k_norm, norm_eps, norm_constant_bias, l4_scaling_beta,
+                 l4_scaling_original, rotate_dims, 0, graph);
+@@ -1534,6 +1545,7 @@
+             num_kv_heads,
+             page_size,
+             hip_k_bits,
++            hip_v_bits,
+             hip_sm_scale,
+             hip_window_left,
+             s.tree_meta.has_value() ? (const int32_t*) s.tree_meta.value().data_ptr() : nullptr,
+@@ -1857,7 +1869,8 @@
+     // patched like any other value. NoPE graphs contain no rope node
+     if (inv_freq)
+     {
+-        const at::Tensor& ivf = inv_freq_override ? inv_freq_override.value() : inv_freq.value();
++        const at::Tensor& ivf = inv_freq_override ? inv_freq_override.value()
++                              : (inv_freq64 ? inv_freq64.value() : inv_freq.value());
+         int pid_stride = (position_ids && position_ids.value().dim() == 3) ? rotate_dims : 1;
+         params.emplace_back(GP_rope_inv_freq, (void*) ivf.data_ptr());
+         params.emplace_back(GP_rope_position, (void*) (uintptr_t) (uint32_t) position);
+--- a/exllamav3/exllamav3_ext/libtorch/attention.h
++++ b/exllamav3/exllamav3_ext/libtorch/attention.h
+@@ -129,6 +129,7 @@
+     // RoPE; nullopt for NoPE models (rope stage skipped entirely; head norms, which share the
+     // rope kernel, must be absent in that case)
+     c10::optional<at::Tensor> inv_freq;
++    c10::optional<at::Tensor> inv_freq64;   // optional float64 table for long-context phase precision
+     int rope_style;
+     float attn_factor;
+     float l4_scaling_beta;
+@@ -457,6 +458,8 @@
+         float softcap
+     );
+ 
++    void set_rope_inv_freq64(c10::optional<at::Tensor> f);
++
+     bool use_hip_qattn(int q_len, int regime, const Slot& s) const;
+ 
+     bool needs_configure(int bsz, int q_len, int regime);
+--- a/exllamav3/exllamav3_ext/libtorch/attention_bc.h
++++ b/exllamav3/exllamav3_ext/libtorch/attention_bc.h
+@@ -178,6 +178,9 @@
+     py::arg("window_right"),
+     py::arg("softcap")
+ )
++.def("set_rope_inv_freq64", &BC_Attention::set_rope_inv_freq64,
++    py::arg("inv_freq64")
++)
+ .def("configure_slot", &BC_Attention::configure_slot,
+     py::arg("bsz"),
+     py::arg("q_len"),
+--- a/exllamav3/exllamav3_ext/rocm/q_attn_wmma_rdna.cu
++++ b/exllamav3/exllamav3_ext/rocm/q_attn_wmma_rdna.cu
+@@ -159,6 +159,98 @@
+     out[1] = __builtin_amdgcn_perm(u1, u0, 0x07060302u); // (d2, d3)
+ }
+ 
++// 6-bit cache groups: 4 words of 4-bit high fields (value j at bits 4j of word j/8) then
++// 2 words of 2-bit low fields (value j at bits 2j of the 64-bit plane). `hi4` holds the 8
++// high nibbles of one 8-value chunk, `lo16` the matching 8 low 2-bit fields. Midpoint grid:
++// value = ((q - 31.5) / 32) * scale, with q = (hi4 << 2) | lo2. All grid arithmetic below is
++// bit-exact in packed fp16 (q <= 63, q/32 a multiple of 1/32, bias -63/64 exact).
++// Contiguous order: out[0] = (d0, d1) ... out[3] = (d6, d7).
++__device__ __forceinline__ void dequant_q6_chunk_h2(
++    uint32_t hi4,
++    uint32_t lo16,
++    half2 scale_h2,
++    uint32_t (&out)[4]
++)
++{
++    const half2 k1024 = make_half2_u32(0x64006400u);
++    const half2 k4    = __half2half2(__float2half_rn(4.0f));
++    const half2 kInv32 = __half2half2(__float2half_rn(0.03125f));
++    const half2 kBias  = __half2half2(__float2half_rn(-0.984375f));
++    half2 r[4];
++    #pragma unroll
++    for (int k = 0; k < 4; ++k)
++    {
++        uint32_t hbits = ((hi4 >> (4 * k)) & 0x000F000Fu) | 0x64006400u;
++        uint32_t lbits = (((lo16 >> (2 * k)) & 3u) | (((lo16 >> (8 + 2 * k)) & 3u) << 16)) | 0x64006400u;
++        half2 qh = __hsub2(make_half2_u32(hbits), k1024);
++        half2 ql = __hsub2(make_half2_u32(lbits), k1024);
++        half2 q = __hfma2(qh, k4, ql);
++        r[k] = __hmul2(__hfma2(q, kInv32, kBias), scale_h2);
++    }
++    uint32_t u0 = half2_to_u32(r[0]); // (d0, d4)
++    uint32_t u1 = half2_to_u32(r[1]); // (d1, d5)
++    uint32_t u2 = half2_to_u32(r[2]); // (d2, d6)
++    uint32_t u3 = half2_to_u32(r[3]); // (d3, d7)
++    out[0] = __builtin_amdgcn_perm(u1, u0, 0x05040100u); // (d0, d1)
++    out[1] = __builtin_amdgcn_perm(u3, u2, 0x05040100u); // (d2, d3)
++    out[2] = __builtin_amdgcn_perm(u1, u0, 0x07060302u); // (d4, d5)
++    out[3] = __builtin_amdgcn_perm(u3, u2, 0x07060302u); // (d6, d7)
++}
++
++// 3-bit cache groups: 2 words of 2-bit high fields (value j at bits 2j of the 64-bit plane)
++// then 1 word of 1-bit low fields (value j at bit j). `hi16` holds 8 high 2-bit fields of
++// one 8-value chunk (dim k at bits 2k), `lo8` the 8 low bits (dim k at bit k). Midpoint grid:
++// value = ((q - 3.5) / 4) * scale, q = (hi2 << 1) | lo1, exact in packed fp16.
++__device__ __forceinline__ void dequant_q3_chunk_h2(
++    uint32_t hi16,
++    uint32_t lo8,
++    half2 scale_h2,
++    uint32_t (&out)[4]
++)
++{
++    const half2 k1024 = make_half2_u32(0x64006400u);
++    const half2 k2    = __half2half2(__float2half_rn(2.0f));
++    const half2 kInv4 = __half2half2(__float2half_rn(0.25f));
++    const half2 kBias = __half2half2(__float2half_rn(-0.875f));
++    half2 r[4];
++    #pragma unroll
++    for (int k = 0; k < 4; ++k)
++    {
++        uint32_t hbits = (((hi16 >> (2 * k)) & 3u) | (((hi16 >> (8 + 2 * k)) & 3u) << 16)) | 0x64006400u;
++        uint32_t lbits = (((lo8 >> k) & 1u) | (((lo8 >> (k + 4)) & 1u) << 16)) | 0x64006400u;
++        half2 qh = __hsub2(make_half2_u32(hbits), k1024);
++        half2 ql = __hsub2(make_half2_u32(lbits), k1024);
++        half2 q = __hfma2(qh, k2, ql);
++        r[k] = __hmul2(__hfma2(q, kInv4, kBias), scale_h2);
++    }
++    uint32_t u0 = half2_to_u32(r[0]); // (d0, d4)
++    uint32_t u1 = half2_to_u32(r[1]); // (d1, d5)
++    uint32_t u2 = half2_to_u32(r[2]); // (d2, d6)
++    uint32_t u3 = half2_to_u32(r[3]); // (d3, d7)
++    out[0] = __builtin_amdgcn_perm(u1, u0, 0x05040100u); // (d0, d1)
++    out[1] = __builtin_amdgcn_perm(u3, u2, 0x05040100u); // (d2, d3)
++    out[2] = __builtin_amdgcn_perm(u1, u0, 0x07060302u); // (d4, d5)
++    out[3] = __builtin_amdgcn_perm(u3, u2, 0x07060302u); // (d6, d7)
++}
++
++// Store 8 contiguous dequantized dims (out = (d0,d1)..(d6,d7)) into the transposed V tile
++__device__ __forceinline__ void store_contig8_to_shv(
++    half (&sh_v)[8][16][24],
++    int dt,
++    int doff,
++    int tl,
++    const uint32_t (&out)[4]
++)
++{
++    #pragma unroll
++    for (int i = 0; i < 4; ++i)
++    {
++        half2 h2 = make_half2_u32(out[i]);
++        sh_v[dt][doff + 2 * i][tl]     = __low2half(h2);
++        sh_v[dt][doff + 2 * i + 1][tl] = __high2half(h2);
++    }
++}
++
+ __device__ __forceinline__ void qattn_had_4_inreg(float& v0, float& v1, float& v2, float& v3)
+ {
+     float s0 = v0 + v1;
+@@ -390,7 +482,7 @@
+ //   arg 8: num_pages_per_seq (int, 4B)
+ //   arg 9: num_splits (int, 4B)
+ 
+-template <int BITS>
++template <int K_BITS, int V_BITS>
+ __global__ __launch_bounds__(128, 2)
+ void q_attn_wmma_split_q1_kernel(
+     const half* __restrict__ q,
+@@ -414,8 +506,6 @@
+ {
+     constexpr int BLOCK_N = 64;
+     constexpr int kWarps  = 4;
+-    constexpr float kInvM = 1.0f / (float)(1 << (BITS - 1));
+-    constexpr float kMh   = (float)(1 << (BITS - 1)) - 0.5f;
+ 
+     const int pid = blockIdx.x;
+     const int split = blockIdx.y;
+@@ -495,9 +585,11 @@
+ 
+     const float scale_log2e = sm_scale * kLog2E;
+     const int gpt = num_kv_heads * 4;
+-    const int row_words = gpt * BITS;
++    const int row_words_k = gpt * K_BITS;
++    const int row_words_v = gpt * V_BITS;
+     const int kv_base_scales = kv_head * 4;
+-    const int kv_base_words = kv_head * (4 * BITS);
++    const int kv_base_words_k = kv_head * (4 * K_BITS);
++    const int kv_base_words_v = kv_head * (4 * V_BITS);
+     const int* bt_b = block_table + (int64_t)batch * num_pages_per_seq;
+     const int tok_local = lane & 15;
+ 
+@@ -516,7 +608,7 @@
+         S.clear();
+ 
+         const int k_hw = lane >> 4;
+-        if constexpr (BITS == 4)
++        if constexpr (K_BITS == 4)
+         {
+             #pragma unroll
+             for (int g = 0; g < 4; ++g)
+@@ -525,7 +617,7 @@
+                 if (tok_valid)
+                 {
+                     const int64_t r = base_row + tok_local;
+-                    uint4 gw = *reinterpret_cast<const uint4*>(&cache_k[r * row_words + kv_base_words + g * 4]);
++                    uint4 gw = *reinterpret_cast<const uint4*>(&cache_k[r * row_words_k + kv_base_words_k + g * 4]);
+                     half2 scale_h2 = __half2half2(k_scales[r * gpt + kv_base_scales + g]);
+ 
+                     uint32_t* p0 = reinterpret_cast<uint32_t*>(&kf0.data);
+@@ -560,7 +652,7 @@
+                 rdna_wmma::mma_sync(S, qf1, kf1);
+             }
+         }
+-        else // BITS == 8
++        else if constexpr (K_BITS == 8)
+         {
+             #pragma unroll
+             for (int g = 0; g < 4; ++g)
+@@ -569,7 +661,7 @@
+                 if (tok_valid)
+                 {
+                     const int64_t r = base_row + tok_local;
+-                    const uint4* kp = reinterpret_cast<const uint4*>(&cache_k[r * row_words + kv_base_words + g * 8]);
++                    const uint4* kp = reinterpret_cast<const uint4*>(&cache_k[r * row_words_k + kv_base_words_k + g * 8]);
+                     uint4 gw0 = kp[0];
+                     uint4 gw1 = kp[1];
+                     half2 scale_h2 = __half2half2(k_scales[r * gpt + kv_base_scales + g]);
+@@ -606,6 +698,62 @@
+                 rdna_wmma::mma_sync(S, qf1, kf1);
+             }
+         }
++        else // K_BITS == 6
++        {
++            #pragma unroll
++            for (int g = 0; g < 4; ++g)
++            {
++                WmmaFragB kf0, kf1;
++                if (tok_valid)
++                {
++                    const int64_t r = base_row + tok_local;
++                    const uint32_t* row = cache_k + r * row_words_k + kv_base_words_k + g * 6;
++                    uint2 h01 = *reinterpret_cast<const uint2*>(row);
++                    uint2 h23 = *reinterpret_cast<const uint2*>(row + 2);
++                    uint2 lo  = *reinterpret_cast<const uint2*>(row + 4);
++                    half2 scale_h2 = __half2half2(k_scales[r * gpt + kv_base_scales + g]);
++
++                    uint32_t* p0 = reinterpret_cast<uint32_t*>(&kf0.data);
++                    uint32_t* p1 = reinterpret_cast<uint32_t*>(&kf1.data);
++                    uint32_t tmp0[4], tmp1[4];
++#if RDNA_WMMA_GFX12
++                    if (k_hw == 0)
++                    {
++                        dequant_q6_chunk_h2(h01.x, lo.x & 0xFFFFu, scale_h2, tmp0);
++                        dequant_q6_chunk_h2(h23.x, lo.y & 0xFFFFu, scale_h2, tmp1);
++                    }
++                    else
++                    {
++                        dequant_q6_chunk_h2(h01.y, lo.x >> 16, scale_h2, tmp0);
++                        dequant_q6_chunk_h2(h23.y, lo.y >> 16, scale_h2, tmp1);
++                    }
++                    p0[0] = tmp0[0]; p0[1] = tmp0[1]; p0[2] = tmp0[2]; p0[3] = tmp0[3];
++                    p1[0] = tmp1[0]; p1[1] = tmp1[1]; p1[2] = tmp1[2]; p1[3] = tmp1[3];
++#else
++                    uint32_t tmp[4];
++                    dequant_q6_chunk_h2(h01.x, lo.x & 0xFFFFu, scale_h2, tmp);
++                    p0[0] = tmp[0]; p0[1] = tmp[1]; p0[2] = tmp[2]; p0[3] = tmp[3];
++                    dequant_q6_chunk_h2(h01.y, lo.x >> 16, scale_h2, tmp);
++                    p0[4] = tmp[0]; p0[5] = tmp[1]; p0[6] = tmp[2]; p0[7] = tmp[3];
++                    dequant_q6_chunk_h2(h23.x, lo.y & 0xFFFFu, scale_h2, tmp);
++                    p1[0] = tmp[0]; p1[1] = tmp[1]; p1[2] = tmp[2]; p1[3] = tmp[3];
++                    dequant_q6_chunk_h2(h23.y, lo.y >> 16, scale_h2, tmp);
++                    p1[4] = tmp[0]; p1[5] = tmp[1]; p1[6] = tmp[2]; p1[7] = tmp[3];
++#endif
++                }
++                else
++                {
++                    kf0.clear();
++                    kf1.clear();
++                }
++
++                WmmaFragA qf0, qf1;
++                load_frag_a_16b(qf0, &sh_Q[lane & 15][(2 * g) * 16]);
++                rdna_wmma::mma_sync(S, qf0, kf0);
++                load_frag_a_16b(qf1, &sh_Q[lane & 15][(2 * g + 1) * 16]);
++                rdna_wmma::mma_sync(S, qf1, kf1);
++            }
++        }
+ 
+         // 2. Online softmax + pack P into WmmaFragA
+         WmmaFragA p_frag;
+@@ -626,18 +774,18 @@
+                 const int64_t r = base_row + tl;
+                 half2 scale_h2 = __half2half2(v_scales[r * gpt + kv_base_scales + g]);
+ 
+-                if constexpr (BITS == 4)
++                if constexpr (V_BITS == 4)
+                 {
+-                    uint4 gw = *reinterpret_cast<const uint4*>(&cache_v[r * row_words + kv_base_words + g * 4]);
++                    uint4 gw = *reinterpret_cast<const uint4*>(&cache_v[r * row_words_v + kv_base_words_v + g * 4]);
+                     half2 raw[4];
+                     dequant_q4_word_raw_h2(gw.x, scale_h2, raw); store_q4_raw_to_shv(sh_u.v[warp], dt0, 0, tl, raw);
+                     dequant_q4_word_raw_h2(gw.y, scale_h2, raw); store_q4_raw_to_shv(sh_u.v[warp], dt0, 8, tl, raw);
+                     dequant_q4_word_raw_h2(gw.z, scale_h2, raw); store_q4_raw_to_shv(sh_u.v[warp], dt1, 0, tl, raw);
+                     dequant_q4_word_raw_h2(gw.w, scale_h2, raw); store_q4_raw_to_shv(sh_u.v[warp], dt1, 8, tl, raw);
+                 }
+-                else
++                else if constexpr (V_BITS == 8)
+                 {
+-                    const uint4* vp = reinterpret_cast<const uint4*>(&cache_v[r * row_words + kv_base_words + g * 8]);
++                    const uint4* vp = reinterpret_cast<const uint4*>(&cache_v[r * row_words_v + kv_base_words_v + g * 8]);
+                     uint4 gw0 = vp[0];
+                     uint4 gw1 = vp[1];
+                     half2 raw[2];
+@@ -650,6 +798,22 @@
+                     dequant_q8_word_raw_h2(gw1.z, scale_h2, raw); store_q8_raw_to_shv(sh_u.v[warp], dt1,  8, tl, raw);
+                     dequant_q8_word_raw_h2(gw1.w, scale_h2, raw); store_q8_raw_to_shv(sh_u.v[warp], dt1, 12, tl, raw);
+                 }
++                else // V_BITS == 3
++                {
++                    const uint32_t* row = cache_v + r * row_words_v + kv_base_words_v + g * 3;
++                    uint32_t w0 = row[0];
++                    uint32_t w1 = row[1];
++                    uint32_t w2 = row[2];
++                    uint32_t tmp[4];
++                    dequant_q3_chunk_h2(w0 & 0xFFFFu, w2 & 0xFFu, scale_h2, tmp);
++                    store_contig8_to_shv(sh_u.v[warp], dt0, 0, tl, tmp);
++                    dequant_q3_chunk_h2(w0 >> 16, (w2 >> 8) & 0xFFu, scale_h2, tmp);
++                    store_contig8_to_shv(sh_u.v[warp], dt0, 8, tl, tmp);
++                    dequant_q3_chunk_h2(w1 & 0xFFFFu, (w2 >> 16) & 0xFFu, scale_h2, tmp);
++                    store_contig8_to_shv(sh_u.v[warp], dt1, 0, tl, tmp);
++                    dequant_q3_chunk_h2(w1 >> 16, w2 >> 24, scale_h2, tmp);
++                    store_contig8_to_shv(sh_u.v[warp], dt1, 8, tl, tmp);
++                }
+             }
+             else
+             {
+@@ -749,7 +913,7 @@
+ //   for Q_LEN>=4) with packed half2 0x6400 dequant!
+ // - Same arg indices 3, 4, 7, 8, 9 for graph capture!
+ 
+-template <int BITS, int Q_LEN>
++template <int K_BITS, int V_BITS, int Q_LEN>
+ __global__ __launch_bounds__(2 * Q_LEN * 32, (Q_LEN <= 4) ? 2 : 1)
+ void q_attn_wmma_split_qm_kernel(
+     const half* __restrict__ q,
+@@ -772,8 +936,6 @@
+ )
+ {
+     constexpr int BLOCK_N  = 32;
+-    constexpr float kInvM  = 1.0f / (float)(1 << (BITS - 1));
+-    constexpr float kMh    = (float)(1 << (BITS - 1)) - 0.5f;
+ 
+     const int pid   = blockIdx.x;
+     const int split = blockIdx.y;
+@@ -866,9 +1028,11 @@
+ 
+     const float scale_log2e = sm_scale * kLog2E;
+     const int gpt            = num_kv_heads * 4;
+-    const int row_words      = gpt * BITS;
++    const int row_words_k    = gpt * K_BITS;
++    const int row_words_v    = gpt * V_BITS;
+     const int kv_base_scales = kv_head * 4;
+-    const int kv_base_words  = kv_head * (4 * BITS);
++    const int kv_base_words_k = kv_head * (4 * K_BITS);
++    const int kv_base_words_v = kv_head * (4 * V_BITS);
+     const int* bt_b          = block_table + (int64_t)batch * num_pages_per_seq;
+ 
+     for (int n0 = n_start; n0 < n_end; n0 += BLOCK_N)
+@@ -894,9 +1058,9 @@
+                     const int64_t r = base_row + tok_b;
+                     half2 scale_h2 = __half2half2(k_scales[r * gpt + kv_base_scales + g]);
+ 
+-                    if constexpr (BITS == 4)
++                    if constexpr (K_BITS == 4)
+                     {
+-                        uint4 gw = *reinterpret_cast<const uint4*>(&cache_k[r * row_words + kv_base_words + g * 4]);
++                        uint4 gw = *reinterpret_cast<const uint4*>(&cache_k[r * row_words_k + kv_base_words_k + g * 4]);
+                         uint32_t tmp[4];
+                         dequant_q4_word_h2(gw.x, scale_h2, tmp);
+                         dst32[0] = tmp[0]; dst32[1] = tmp[1]; dst32[2] = tmp[2]; dst32[3] = tmp[3];
+@@ -907,9 +1071,9 @@
+                         dequant_q4_word_h2(gw.w, scale_h2, tmp);
+                         dst32[12] = tmp[0]; dst32[13] = tmp[1]; dst32[14] = tmp[2]; dst32[15] = tmp[3];
+                     }
+-                    else
++                    else if constexpr (K_BITS == 8)
+                     {
+-                        const uint4* kp = reinterpret_cast<const uint4*>(&cache_k[r * row_words + kv_base_words + g * 8]);
++                        const uint4* kp = reinterpret_cast<const uint4*>(&cache_k[r * row_words_k + kv_base_words_k + g * 8]);
+                         uint4 gw0 = kp[0], gw1 = kp[1];
+                         uint32_t tmp[2];
+                         dequant_q8_word_h2(gw0.x, scale_h2, tmp); dst32[0] = tmp[0]; dst32[1] = tmp[1];
+@@ -921,6 +1085,22 @@
+                         dequant_q8_word_h2(gw1.z, scale_h2, tmp); dst32[12] = tmp[0]; dst32[13] = tmp[1];
+                         dequant_q8_word_h2(gw1.w, scale_h2, tmp); dst32[14] = tmp[0]; dst32[15] = tmp[1];
+                     }
++                    else // K_BITS == 6
++                    {
++                        const uint32_t* row = cache_k + r * row_words_k + kv_base_words_k + g * 6;
++                        uint2 h01 = *reinterpret_cast<const uint2*>(row);
++                        uint2 h23 = *reinterpret_cast<const uint2*>(row + 2);
++                        uint2 lo  = *reinterpret_cast<const uint2*>(row + 4);
++                        uint32_t tmp[4];
++                        dequant_q6_chunk_h2(h01.x, lo.x & 0xFFFFu, scale_h2, tmp);
++                        dst32[0] = tmp[0]; dst32[1] = tmp[1]; dst32[2] = tmp[2]; dst32[3] = tmp[3];
++                        dequant_q6_chunk_h2(h01.y, lo.x >> 16, scale_h2, tmp);
++                        dst32[4] = tmp[0]; dst32[5] = tmp[1]; dst32[6] = tmp[2]; dst32[7] = tmp[3];
++                        dequant_q6_chunk_h2(h23.x, lo.y & 0xFFFFu, scale_h2, tmp);
++                        dst32[8] = tmp[0]; dst32[9] = tmp[1]; dst32[10] = tmp[2]; dst32[11] = tmp[3];
++                        dequant_q6_chunk_h2(h23.y, lo.y >> 16, scale_h2, tmp);
++                        dst32[12] = tmp[0]; dst32[13] = tmp[1]; dst32[14] = tmp[2]; dst32[15] = tmp[3];
++                    }
+                 }
+                 else
+                 {
+@@ -949,24 +1129,50 @@
+                     const int64_t r = base_row + tok_b;
+                     half2 scale_h2 = __half2half2(k_scales[r * gpt + kv_base_scales + g]);
+ 
+-                    if constexpr (BITS == 4)
++                    if constexpr (K_BITS == 4)
+                     {
+-                        uint2 gw = *reinterpret_cast<const uint2*>(&cache_k[r * row_words + kv_base_words + hg * 2]);
++                        uint2 gw = *reinterpret_cast<const uint2*>(&cache_k[r * row_words_k + kv_base_words_k + hg * 2]);
+                         uint32_t tmp[4];
+                         dequant_q4_word_h2(gw.x, scale_h2, tmp);
+                         dst32[0] = tmp[0]; dst32[1] = tmp[1]; dst32[2] = tmp[2]; dst32[3] = tmp[3];
+                         dequant_q4_word_h2(gw.y, scale_h2, tmp);
+                         dst32[4] = tmp[0]; dst32[5] = tmp[1]; dst32[6] = tmp[2]; dst32[7] = tmp[3];
+                     }
+-                    else
++                    else if constexpr (K_BITS == 8)
+                     {
+-                        uint4 gw = *reinterpret_cast<const uint4*>(&cache_k[r * row_words + kv_base_words + hg * 4]);
++                        uint4 gw = *reinterpret_cast<const uint4*>(&cache_k[r * row_words_k + kv_base_words_k + hg * 4]);
+                         uint32_t tmp[2];
+                         dequant_q8_word_h2(gw.x, scale_h2, tmp); dst32[0] = tmp[0]; dst32[1] = tmp[1];
+                         dequant_q8_word_h2(gw.y, scale_h2, tmp); dst32[2] = tmp[0]; dst32[3] = tmp[1];
+                         dequant_q8_word_h2(gw.z, scale_h2, tmp); dst32[4] = tmp[0]; dst32[5] = tmp[1];
+                         dequant_q8_word_h2(gw.w, scale_h2, tmp); dst32[6] = tmp[0]; dst32[7] = tmp[1];
+                     }
++                    else if constexpr (K_BITS == 6)
++                    {
++                        const int gg   = hg >> 1;
++                        const int half = hg & 1;
++                        const uint32_t* row = cache_k + r * row_words_k + kv_base_words_k + gg * 6;
++                        uint2 hw = *reinterpret_cast<const uint2*>(row + 2 * half);
++                        uint32_t lw = row[4 + half];
++                        uint32_t tmp[4];
++                        dequant_q6_chunk_h2(hw.x, lw & 0xFFFFu, scale_h2, tmp);
++                        dst32[0] = tmp[0]; dst32[1] = tmp[1]; dst32[2] = tmp[2]; dst32[3] = tmp[3];
++                        dequant_q6_chunk_h2(hw.y, lw >> 16, scale_h2, tmp);
++                        dst32[4] = tmp[0]; dst32[5] = tmp[1]; dst32[6] = tmp[2]; dst32[7] = tmp[3];
++                    }
++                    else // K_BITS == 3
++                    {
++                        const int gg   = hg >> 1;
++                        const int half = hg & 1;
++                        const uint32_t* row = cache_k + r * row_words_k + kv_base_words_k + gg * 3;
++                        uint32_t hi = row[half];
++                        uint32_t lo = row[2];
++                        uint32_t tmp[4];
++                        dequant_q3_chunk_h2(hi & 0xFFFFu, (lo >> (half * 16)) & 0xFFu, scale_h2, tmp);
++                        dst32[0] = tmp[0]; dst32[1] = tmp[1]; dst32[2] = tmp[2]; dst32[3] = tmp[3];
++                        dequant_q3_chunk_h2(hi >> 16, (lo >> (half * 16 + 8)) & 0xFFu, scale_h2, tmp);
++                        dst32[4] = tmp[0]; dst32[5] = tmp[1]; dst32[6] = tmp[2]; dst32[7] = tmp[3];
++                    }
+                 }
+                 else
+                 {
+@@ -1013,18 +1219,18 @@
+                     const int64_t r = base_row + tok_b;
+                     half2 scale_h2 = __half2half2(v_scales[r * gpt + kv_base_scales + g]);
+ 
+-                    if constexpr (BITS == 4)
++                    if constexpr (V_BITS == 4)
+                     {
+-                        uint4 gw = *reinterpret_cast<const uint4*>(&cache_v[r * row_words + kv_base_words + g * 4]);
++                        uint4 gw = *reinterpret_cast<const uint4*>(&cache_v[r * row_words_v + kv_base_words_v + g * 4]);
+                         half2 raw[4];
+                         dequant_q4_word_raw_h2(gw.x, scale_h2, raw); store_q4_raw_to_shv(sh_KV.v[hid], dt0, 0, tl, raw);
+                         dequant_q4_word_raw_h2(gw.y, scale_h2, raw); store_q4_raw_to_shv(sh_KV.v[hid], dt0, 8, tl, raw);
+                         dequant_q4_word_raw_h2(gw.z, scale_h2, raw); store_q4_raw_to_shv(sh_KV.v[hid], dt1, 0, tl, raw);
+                         dequant_q4_word_raw_h2(gw.w, scale_h2, raw); store_q4_raw_to_shv(sh_KV.v[hid], dt1, 8, tl, raw);
+                     }
+-                    else
++                    else if constexpr (V_BITS == 8)
+                     {
+-                        const uint4* vp = reinterpret_cast<const uint4*>(&cache_v[r * row_words + kv_base_words + g * 8]);
++                        const uint4* vp = reinterpret_cast<const uint4*>(&cache_v[r * row_words_v + kv_base_words_v + g * 8]);
+                         uint4 gw0 = vp[0], gw1 = vp[1];
+                         half2 raw[2];
+                         dequant_q8_word_raw_h2(gw0.x, scale_h2, raw); store_q8_raw_to_shv(sh_KV.v[hid], dt0,  0, tl, raw);
+@@ -1036,6 +1242,22 @@
+                         dequant_q8_word_raw_h2(gw1.z, scale_h2, raw); store_q8_raw_to_shv(sh_KV.v[hid], dt1,  8, tl, raw);
+                         dequant_q8_word_raw_h2(gw1.w, scale_h2, raw); store_q8_raw_to_shv(sh_KV.v[hid], dt1, 12, tl, raw);
+                     }
++                    else // V_BITS == 3
++                    {
++                        const uint32_t* row = cache_v + r * row_words_v + kv_base_words_v + g * 3;
++                        uint32_t w0 = row[0];
++                        uint32_t w1 = row[1];
++                        uint32_t w2 = row[2];
++                        uint32_t tmp[4];
++                        dequant_q3_chunk_h2(w0 & 0xFFFFu, w2 & 0xFFu, scale_h2, tmp);
++                        store_contig8_to_shv(sh_KV.v[hid], dt0, 0, tl, tmp);
++                        dequant_q3_chunk_h2(w0 >> 16, (w2 >> 8) & 0xFFu, scale_h2, tmp);
++                        store_contig8_to_shv(sh_KV.v[hid], dt0, 8, tl, tmp);
++                        dequant_q3_chunk_h2(w1 & 0xFFFFu, (w2 >> 16) & 0xFFu, scale_h2, tmp);
++                        store_contig8_to_shv(sh_KV.v[hid], dt1, 0, tl, tmp);
++                        dequant_q3_chunk_h2(w1 >> 16, w2 >> 24, scale_h2, tmp);
++                        store_contig8_to_shv(sh_KV.v[hid], dt1, 8, tl, tmp);
++                    }
+                 }
+                 else
+                 {
+@@ -1064,22 +1286,35 @@
+                     const int64_t r = base_row + tok_b;
+                     half2 scale_h2 = __half2half2(v_scales[r * gpt + kv_base_scales + g]);
+ 
+-                    if constexpr (BITS == 4)
++                    if constexpr (V_BITS == 4)
+                     {
+-                        uint2 gw = *reinterpret_cast<const uint2*>(&cache_v[r * row_words + kv_base_words + hg * 2]);
++                        uint2 gw = *reinterpret_cast<const uint2*>(&cache_v[r * row_words_v + kv_base_words_v + hg * 2]);
+                         half2 raw[4];
+                         dequant_q4_word_raw_h2(gw.x, scale_h2, raw); store_q4_raw_to_shv(sh_KV.v[hid], hg, 0, tl, raw);
+                         dequant_q4_word_raw_h2(gw.y, scale_h2, raw); store_q4_raw_to_shv(sh_KV.v[hid], hg, 8, tl, raw);
+                     }
+-                    else
++                    else if constexpr (V_BITS == 8)
+                     {
+-                        uint4 gw = *reinterpret_cast<const uint4*>(&cache_v[r * row_words + kv_base_words + hg * 4]);
++                        uint4 gw = *reinterpret_cast<const uint4*>(&cache_v[r * row_words_v + kv_base_words_v + hg * 4]);
+                         half2 raw[2];
+                         dequant_q8_word_raw_h2(gw.x, scale_h2, raw); store_q8_raw_to_shv(sh_KV.v[hid], hg,  0, tl, raw);
+                         dequant_q8_word_raw_h2(gw.y, scale_h2, raw); store_q8_raw_to_shv(sh_KV.v[hid], hg,  4, tl, raw);
+                         dequant_q8_word_raw_h2(gw.z, scale_h2, raw); store_q8_raw_to_shv(sh_KV.v[hid], hg,  8, tl, raw);
+                         dequant_q8_word_raw_h2(gw.w, scale_h2, raw); store_q8_raw_to_shv(sh_KV.v[hid], hg, 12, tl, raw);
+                     }
++                    else // V_BITS == 3
++                    {
++                        const int gg   = hg >> 1;
++                        const int half = hg & 1;
++                        const uint32_t* row = cache_v + r * row_words_v + kv_base_words_v + gg * 3;
++                        uint32_t hi = row[half];
++                        uint32_t lo = row[2];
++                        uint32_t tmp[4];
++                        dequant_q3_chunk_h2(hi & 0xFFFFu, (lo >> (half * 16)) & 0xFFu, scale_h2, tmp);
++                        store_contig8_to_shv(sh_KV.v[hid], hg, 0, tl, tmp);
++                        dequant_q3_chunk_h2(hi >> 16, (lo >> (half * 16 + 8)) & 0xFFu, scale_h2, tmp);
++                        store_contig8_to_shv(sh_KV.v[hid], hg, 8, tl, tmp);
++                    }
+                 }
+                 else
+                 {
+@@ -1155,7 +1390,7 @@
+ // =============================================================================
+ // Q_LEN == 9..16 Split Kernel for gfx12 (Q_LEN warps / CTA, BLOCK_N = 32, 1x KV READ!)
+ // =============================================================================
+-template <int BITS, int Q_LEN, bool TREE_MASK = false>
++template <int K_BITS, int V_BITS, int Q_LEN, bool TREE_MASK = false>
+ __global__ __launch_bounds__(Q_LEN * 32, 1)
+ void q_attn_wmma_split_qhi_kernel(
+     const half* __restrict__ q,
+@@ -1301,8 +1536,10 @@
+ 
+     const float scale_log2e = sm_scale * kLog2E;
+     const int gpt = num_kv_heads * 4;
+-    const int row_words = gpt * BITS;
+-    const int kv_base_words = kv_head * 4 * BITS;
++    const int row_words_k = gpt * K_BITS;
++    const int row_words_v = gpt * V_BITS;
++    const int kv_base_words_k = kv_head * 4 * K_BITS;
++    const int kv_base_words_v = kv_head * 4 * V_BITS;
+     const int kv_base_scales = kv_head * 4;
+     const int* bt_b = block_table + (int64_t)batch * num_pages_per_seq;
+ 
+@@ -1324,24 +1561,50 @@
+             {
+                 const int64_t r = base_row + tok_b;
+                 half2 scale_h2 = __half2half2(k_scales[r * gpt + kv_base_scales + g]);
+-                if constexpr (BITS == 4)
++                if constexpr (K_BITS == 4)
+                 {
+-                    uint2 gw = *reinterpret_cast<const uint2*>(&cache_k[r * row_words + kv_base_words + hg * 2]);
++                    uint2 gw = *reinterpret_cast<const uint2*>(&cache_k[r * row_words_k + kv_base_words_k + hg * 2]);
+                     uint32_t tmp[4];
+                     dequant_q4_word_h2(gw.x, scale_h2, tmp);
+                     dst32[0] = tmp[0]; dst32[1] = tmp[1]; dst32[2] = tmp[2]; dst32[3] = tmp[3];
+                     dequant_q4_word_h2(gw.y, scale_h2, tmp);
+                     dst32[4] = tmp[0]; dst32[5] = tmp[1]; dst32[6] = tmp[2]; dst32[7] = tmp[3];
+                 }
+-                else
++                else if constexpr (K_BITS == 8)
+                 {
+-                    uint4 gw = *reinterpret_cast<const uint4*>(&cache_k[r * row_words + kv_base_words + hg * 4]);
++                    uint4 gw = *reinterpret_cast<const uint4*>(&cache_k[r * row_words_k + kv_base_words_k + hg * 4]);
+                     uint32_t tmp[2];
+                     dequant_q8_word_h2(gw.x, scale_h2, tmp); dst32[0] = tmp[0]; dst32[1] = tmp[1];
+                     dequant_q8_word_h2(gw.y, scale_h2, tmp); dst32[2] = tmp[0]; dst32[3] = tmp[1];
+                     dequant_q8_word_h2(gw.z, scale_h2, tmp); dst32[4] = tmp[0]; dst32[5] = tmp[1];
+                     dequant_q8_word_h2(gw.w, scale_h2, tmp); dst32[6] = tmp[0]; dst32[7] = tmp[1];
+                 }
++                else if constexpr (K_BITS == 6)
++                {
++                    const int gg   = hg >> 1;
++                    const int half = hg & 1;
++                    const uint32_t* row = cache_k + r * row_words_k + kv_base_words_k + gg * 6;
++                    uint2 hw = *reinterpret_cast<const uint2*>(row + 2 * half);
++                    uint32_t lw = row[4 + half];
++                    uint32_t tmp[4];
++                    dequant_q6_chunk_h2(hw.x, lw & 0xFFFFu, scale_h2, tmp);
++                    dst32[0] = tmp[0]; dst32[1] = tmp[1]; dst32[2] = tmp[2]; dst32[3] = tmp[3];
++                    dequant_q6_chunk_h2(hw.y, lw >> 16, scale_h2, tmp);
++                    dst32[4] = tmp[0]; dst32[5] = tmp[1]; dst32[6] = tmp[2]; dst32[7] = tmp[3];
++                }
++                else // K_BITS == 3
++                {
++                    const int gg   = hg >> 1;
++                    const int half = hg & 1;
++                    const uint32_t* row = cache_k + r * row_words_k + kv_base_words_k + gg * 3;
++                    uint32_t hi = row[half];
++                    uint32_t lo = row[2];
++                    uint32_t tmp[4];
++                    dequant_q3_chunk_h2(hi & 0xFFFFu, (lo >> (half * 16)) & 0xFFu, scale_h2, tmp);
++                    dst32[0] = tmp[0]; dst32[1] = tmp[1]; dst32[2] = tmp[2]; dst32[3] = tmp[3];
++                    dequant_q3_chunk_h2(hi >> 16, (lo >> (half * 16 + 8)) & 0xFFu, scale_h2, tmp);
++                    dst32[4] = tmp[0]; dst32[5] = tmp[1]; dst32[6] = tmp[2]; dst32[7] = tmp[3];
++                }
+             }
+             else
+             {
+@@ -1364,22 +1627,35 @@
+             {
+                 const int64_t r = base_row + tok_b;
+                 half2 scale_h2 = __half2half2(v_scales[r * gpt + kv_base_scales + g]);
+-                if constexpr (BITS == 4)
++                if constexpr (V_BITS == 4)
+                 {
+-                    uint2 gw = *reinterpret_cast<const uint2*>(&cache_v[r * row_words + kv_base_words + hg * 2]);
++                    uint2 gw = *reinterpret_cast<const uint2*>(&cache_v[r * row_words_v + kv_base_words_v + hg * 2]);
+                     half2 raw[4];
+                     dequant_q4_word_raw_h2(gw.x, scale_h2, raw); store_q4_raw_to_shv(sh.kv.v[hid], hg, 0, tl, raw);
+                     dequant_q4_word_raw_h2(gw.y, scale_h2, raw); store_q4_raw_to_shv(sh.kv.v[hid], hg, 8, tl, raw);
+                 }
+-                else
++                else if constexpr (V_BITS == 8)
+                 {
+-                    uint4 gw = *reinterpret_cast<const uint4*>(&cache_v[r * row_words + kv_base_words + hg * 4]);
++                    uint4 gw = *reinterpret_cast<const uint4*>(&cache_v[r * row_words_v + kv_base_words_v + hg * 4]);
+                     half2 raw[2];
+                     dequant_q8_word_raw_h2(gw.x, scale_h2, raw); store_q8_raw_to_shv(sh.kv.v[hid], hg,  0, tl, raw);
+                     dequant_q8_word_raw_h2(gw.y, scale_h2, raw); store_q8_raw_to_shv(sh.kv.v[hid], hg,  4, tl, raw);
+                     dequant_q8_word_raw_h2(gw.z, scale_h2, raw); store_q8_raw_to_shv(sh.kv.v[hid], hg,  8, tl, raw);
+                     dequant_q8_word_raw_h2(gw.w, scale_h2, raw); store_q8_raw_to_shv(sh.kv.v[hid], hg, 12, tl, raw);
+                 }
++                else // V_BITS == 3
++                {
++                    const int gg   = hg >> 1;
++                    const int half = hg & 1;
++                    const uint32_t* row = cache_v + r * row_words_v + kv_base_words_v + gg * 3;
++                    uint32_t hi = row[half];
++                    uint32_t lo = row[2];
++                    uint32_t tmp[4];
++                    dequant_q3_chunk_h2(hi & 0xFFFFu, (lo >> (half * 16)) & 0xFFu, scale_h2, tmp);
++                    store_contig8_to_shv(sh.kv.v[hid], hg, 0, tl, tmp);
++                    dequant_q3_chunk_h2(hi >> 16, (lo >> (half * 16 + 8)) & 0xFFu, scale_h2, tmp);
++                    store_contig8_to_shv(sh.kv.v[hid], hg, 8, tl, tmp);
++                }
+             }
+             else
+             {
+@@ -1534,7 +1810,7 @@
+     reinterpret_cast<half2*>(out + out_off)[1] = __floats2half2_rn(a2, a3);
+ }
+ 
+-template <int BITS>
++template <int K_BITS, int V_BITS>
+ static void launch_split_for_bits(
+     int bsz,
+     int q_len,
+@@ -1566,7 +1842,7 @@
+ 
+     #define LAUNCH_QM(QL)                                                                                   \
+         do {                                                                                                \
+-            auto fn = q_attn_wmma_split_qm_kernel<BITS, QL>;                                                \
++            auto fn = q_attn_wmma_split_qm_kernel<K_BITS, V_BITS, QL>;                                      \
+             fn<<<grid, 2 * QL * 32, 0, stream>>>(                                                           \
+                 q_ptr, ck_ptr, cv_ptr, bt_ptr, seq_ptr, po_ptr, pml_ptr,                                    \
+                 split_len, num_pages_per_seq, num_splits, ks_ptr, vs_ptr,                                   \
+@@ -1579,7 +1855,7 @@
+     {
+         case 1:
+         {
+-            auto fn = q_attn_wmma_split_q1_kernel<BITS>;
++            auto fn = q_attn_wmma_split_q1_kernel<K_BITS, V_BITS>;
+             fn<<<grid, 128, 0, stream>>>(
+                 q_ptr, ck_ptr, cv_ptr, bt_ptr, seq_ptr, po_ptr, pml_ptr,
+                 split_len, num_pages_per_seq, num_splits, ks_ptr, vs_ptr,
+@@ -1597,7 +1873,7 @@
+         case 8: LAUNCH_QM(8); break;
+ #define LAUNCH_QHI(QL, TREE, TPTR)                                                                           \
+         do {                                                                                                 \
+-            auto fn = q_attn_wmma_split_qhi_kernel<BITS, QL, TREE>;                                          \
++            auto fn = q_attn_wmma_split_qhi_kernel<K_BITS, V_BITS, QL, TREE>;                                \
+             fn<<<grid, (QL) * 32, 0, stream>>>(                                                              \
+                 q_ptr, ck_ptr, cv_ptr, bt_ptr, seq_ptr, po_ptr, pml_ptr,                                     \
+                 split_len, num_pages_per_seq, num_splits, ks_ptr, vs_ptr,                                    \
+@@ -1662,7 +1938,10 @@
+ {
+     if (!hip_q_attn_enabled()) return false;
+     if (head_dim != 128 || v_head_dim != 128) return false;
+-    if (k_bits != v_bits || (k_bits != 4 && k_bits != 8)) return false;
++    if (!((k_bits == 4 && v_bits == 4) ||
++          (k_bits == 8 && v_bits == 8) ||
++          (k_bits == 8 && v_bits == 4) ||
++          (k_bits == 6 && v_bits == 3))) return false;
+     const int max_q = (hip_q_attn_rdna_gen(c10::cuda::current_device()) >= 12) ? 16 : 8;
+     if (q_len < 1 || q_len > max_q) return false;
+     if (num_kv_heads <= 0 || num_q_heads % num_kv_heads != 0) return false;
+@@ -1694,7 +1973,8 @@
+     int num_q_heads,
+     int num_kv_heads,
+     int page_size,
+-    int bits,
++    int k_bits,
++    int v_bits,
+     float sm_scale,
+     int window_left,
+     const int32_t* tree_meta,
+@@ -1707,6 +1987,10 @@
+ {
+     const int num_pages_per_seq = (int)block_table.size(1);
+     if (tree_meta) TORCH_CHECK(q_len == 16, "hip_q_attn_launch: tree_meta requires q_len == 16");
++    const int gpt_launch = (int)cache_k_scales.size(2);
++    TORCH_CHECK(cache_k.size(2) == (int64_t)gpt_launch * k_bits &&
++                cache_v.size(2) == (int64_t)gpt_launch * v_bits,
++                "hip_q_attn_launch: cache width does not match (k_bits, v_bits)");
+ 
+     const half*     q_ptr   = (const half*)q.data_ptr();
+     const uint32_t* ck_ptr  = (const uint32_t*)cache_k.data_ptr();
+@@ -1720,24 +2004,21 @@
+     half*           o_ptr   = (half*)out.data_ptr();
+     const half*     g_ptr   = (const half*)gate_ptr;
+ 
+-    if (bits == 4)
+-    {
+-        launch_split_for_bits<4>(
+-            bsz, q_len, num_q_heads, num_kv_heads, page_size, sm_scale, window_left, tree_meta,
+-            splits_cap, num_splits, split_len, num_pages_per_seq,
+-            q_ptr, ck_ptr, cv_ptr, bt_ptr, seq_ptr, po_ptr, pml_ptr, ks_ptr, vs_ptr,
+-            stream, graph
+-        );
+-    }
+-    else
+-    {
+-        launch_split_for_bits<8>(
+-            bsz, q_len, num_q_heads, num_kv_heads, page_size, sm_scale, window_left, tree_meta,
+-            splits_cap, num_splits, split_len, num_pages_per_seq,
+-            q_ptr, ck_ptr, cv_ptr, bt_ptr, seq_ptr, po_ptr, pml_ptr, ks_ptr, vs_ptr,
+-            stream, graph
+-        );
+-    }
++    #define LAUNCH_SPLIT(KB, VB)                                                                             \
++        do {                                                                                                 \
++            launch_split_for_bits<KB, VB>(                                                                   \
++                bsz, q_len, num_q_heads, num_kv_heads, page_size, sm_scale, window_left, tree_meta,          \
++                splits_cap, num_splits, split_len, num_pages_per_seq,                                        \
++                q_ptr, ck_ptr, cv_ptr, bt_ptr, seq_ptr, po_ptr, pml_ptr, ks_ptr, vs_ptr,                     \
++                stream, graph                                                                                \
++            );                                                                                               \
++        } while (0)
++    if (k_bits == 4 && v_bits == 4)      LAUNCH_SPLIT(4, 4);
++    else if (k_bits == 8 && v_bits == 8) LAUNCH_SPLIT(8, 8);
++    else if (k_bits == 8 && v_bits == 4) LAUNCH_SPLIT(8, 4);
++    else if (k_bits == 6 && v_bits == 3) LAUNCH_SPLIT(6, 3);
++    else TORCH_CHECK(false, "hip_q_attn_launch: unsupported (k_bits, v_bits) pair");
++    #undef LAUNCH_SPLIT
+ 
+     dim3 cgrid(bsz * q_len * num_q_heads, 1, 1);
+     void* cfn = nullptr;
+@@ -1781,7 +2062,8 @@
+     c10::optional<at::Tensor> partial_o_opt,
+     c10::optional<at::Tensor> partial_ml_opt,
+     int page_size,
+-    int bits,
++    int k_bits,
++    int v_bits,
+     float sm_scale,
+     int window_left,
+     int num_splits,
+@@ -1834,7 +2116,7 @@
+         q, cache_k, cache_v, cache_k_scales, cache_v_scales,
+         block_table, cache_seqlens, partial_o, partial_ml, out,
+         gate_ptr, has_gate,
+-        bsz, q_len, num_q_heads, num_kv_heads, page_size, bits,
++        bsz, q_len, num_q_heads, num_kv_heads, page_size, k_bits, v_bits,
+         sm_scale, window_left, tree_ptr, num_splits, num_splits, split_len,
+         stream, nullptr
+     );
+--- a/exllamav3/exllamav3_ext/rocm/q_attn_wmma_rdna.cuh
++++ b/exllamav3/exllamav3_ext/rocm/q_attn_wmma_rdna.cuh
+@@ -6,7 +6,8 @@
+ 
+ #if defined(USE_ROCM)
+ 
+-// Native HIP gfx1100 WMMA Flash-Decoding for quantized KV caches (Q4 / Q8, head_dim == 128).
++// Native HIP WMMA Flash-Decoding for quantized KV caches (head_dim == 128), supporting the
++// (K_BITS, V_BITS) cache pairs (4,4), (8,8), (8,4) and (6,3).
+ // Runtime kill-switch: EXL3_ROCM_HIP_QATTN=0 disables and falls back to Triton.
+ bool hip_q_attn_enabled();
+ 
+@@ -47,7 +48,8 @@
+     int num_q_heads,
+     int num_kv_heads,
+     int page_size,
+-    int bits,
++    int k_bits,
++    int v_bits,
+     float sm_scale,
+     int window_left,
+     const int32_t* tree_meta,          // nullable: 2*16 int32 tree meta when q_len == 16
+@@ -72,7 +74,8 @@
+     c10::optional<at::Tensor> partial_o_opt,
+     c10::optional<at::Tensor> partial_ml_opt,
+     int page_size,
+-    int bits,
++    int k_bits,
++    int v_bits,
+     float sm_scale,
+     int window_left,
+     int num_splits,
+--- a/exllamav3/exllamav3_ext/rope.cu
++++ b/exllamav3/exllamav3_ext/rope.cu
+@@ -13,7 +13,7 @@
+ using bfloat16 = __nv_bfloat16;
+ using bfloat162 = __nv_bfloat162;
+ 
+-template <int rope_mode, bool norm_bf16>
++template <int rope_mode, bool norm_bf16, bool inv_fp64>
+ __global__
+ void rope_kernel
+ (
+@@ -21,7 +21,7 @@
+     half* __restrict__ out_q,
+     const half* __restrict__ k,
+     half* __restrict__ out_k,
+-    const float* __restrict__ inv_freq,
++    const void* __restrict__ inv_freq,
+     const int bsz,
+     const int seq_len,
+     const int num_heads_q,
+@@ -69,21 +69,31 @@
+     auto get_sincos = [&] (int rdim, float &sin, float &cos)
+     {
+         int pos = get_pos(rdim);
+-        if (!inv_freq_table)
++        if constexpr (inv_fp64)
+         {
+-            float fr = inv_freq[t];
+-            float pf = __int2float_rn(pos);
+-            sincos_accurate(fr * pf, &sin, &cos);
+-            sin *= attn_factor;
+-            cos *= attn_factor;
++            const double* inv_freq64 = (const double*) inv_freq;
++            double angle = !inv_freq_table
++                ? inv_freq64[t] * (double) pos
++                : inv_freq64[batch * inv_freq_stride + pos * partial_head_dim / 2 + t];
++            sincos_accurate_f64(angle, &sin, &cos);
+         }
+         else
+         {
+-            float fr = inv_freq[batch * inv_freq_stride + pos * partial_head_dim / 2 + t];
+-            sincos_accurate(fr, &sin, &cos);
+-            sin *= attn_factor;
+-            cos *= attn_factor;
++            const float* inv_freq32 = (const float*) inv_freq;
++            if (!inv_freq_table)
++            {
++                float fr = inv_freq32[t];
++                float pf = __int2float_rn(pos);
++                sincos_accurate(fr * pf, &sin, &cos);
++            }
++            else
++            {
++                float fr = inv_freq32[batch * inv_freq_stride + pos * partial_head_dim / 2 + t];
++                sincos_accurate(fr, &sin, &cos);
++            }
+         }
++        sin *= attn_factor;
++        cos *= attn_factor;
+     };
+ 
+     // Llama 4 scaling: position-dependent scale on the full query head, queries only (the
+@@ -375,8 +385,9 @@
+                     out_k.value().strides() == k.value().strides(), "rope: out_k must share k's dtype, shape and layout");
+     }
+ 
+-    const float* inv_freq_ptr = (const float*) inv_freq.data_ptr();
+-    TORCH_CHECK_DTYPE(inv_freq, kFloat);
++    const void* inv_freq_ptr = inv_freq.data_ptr();
++    const bool inv_fp64 = inv_freq.scalar_type() == at::kDouble;
++    TORCH_CHECK(inv_fp64 || inv_freq.scalar_type() == at::kFloat, "rope: inv_freq must be float32 or float64");
+     TORCH_CHECK(inv_freq.is_contiguous(), "rope: inv_freq must be contiguous");
+     bool inv_freq_table = false;
+     if (inv_freq.dim() > 1)
+@@ -446,16 +457,19 @@
+                  &inv_freq_stride, &llama_4_scaling_beta, &llama_4_scaling_original, &position_ids_stride, &rotate_dims, &rotate_offset
+ 
+     void* kernel_ptr = nullptr;
++    #define ROPE_KERNEL_PTR(mode, norm) \
++        (inv_fp64 ? (void*) rope_kernel<mode, norm, true> : (void*) rope_kernel<mode, norm, false>)
+     if (norm_fp16)
+     {
+-        if      (rope_mode == ROPESTYLE_GPTJ)       kernel_ptr = (void*) rope_kernel<ROPESTYLE_GPTJ, false>;
+-        else if (rope_mode == ROPESTYLE_NEOX)       kernel_ptr = (void*) rope_kernel<ROPESTYLE_NEOX, false>;
++        if      (rope_mode == ROPESTYLE_GPTJ)       kernel_ptr = ROPE_KERNEL_PTR(ROPESTYLE_GPTJ, false);
++        else if (rope_mode == ROPESTYLE_NEOX)       kernel_ptr = ROPE_KERNEL_PTR(ROPESTYLE_NEOX, false);
+     }
+     else if (norm_bf16)
+     {
+-        if      (rope_mode == ROPESTYLE_GPTJ)       kernel_ptr = (void*) rope_kernel<ROPESTYLE_GPTJ, true>;
+-        else if (rope_mode == ROPESTYLE_NEOX)       kernel_ptr = (void*) rope_kernel<ROPESTYLE_NEOX, true>;
++        if      (rope_mode == ROPESTYLE_GPTJ)       kernel_ptr = ROPE_KERNEL_PTR(ROPESTYLE_GPTJ, true);
++        else if (rope_mode == ROPESTYLE_NEOX)       kernel_ptr = ROPE_KERNEL_PTR(ROPESTYLE_NEOX, true);
+     }
++    #undef ROPE_KERNEL_PTR
+     TORCH_CHECK(kernel_ptr, "rope: incorrect norm dtype");
+ 
+     // Nothing to rotate: no tokens, no heads or zero-width heads
+--- a/exllamav3/exllamav3_ext/util.cuh
++++ b/exllamav3/exllamav3_ext/util.cuh
+@@ -167,5 +167,27 @@
+ #endif
+ }
+ 
++// Long-context variant: the caller computes x = (double)position * (double)inv_freq, which is
++// exact for any fp32-range table byte-for-byte represented as double and positions below 2^20
++// (53-bit mantissa covers 24-bit mantissa * 20-bit integer without rounding). The fp32 product
++// above cannot: rounding the angle to fp32 ulp loses up to ~0.02 rad at position 500,000. Reduce
++// modulo 2pi in double with a two-part constant (residual ~1e-10 rad) and hand the small reduced
++// angle to the fp32 intrinsic, whose own error (~2^-21.4 rad) is far below the fp16 output grid.
++__device__ __forceinline__ void sincos_accurate_f64(double x, float* s, float* c)
++{
++    const double k = rint(x * 0.15915494309189533577);
++    const double two_pi_hi = 6.28318530717958623199592693708837032318115234375;
++    const double two_pi_lo = 2.4492935982947063544521318647876640959000454273992506e-16;
++    double r = fma(-k, two_pi_hi, x);
++    r = fma(-k, two_pi_lo, r);
++#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
++    __sincosf((float) r, s, c);
++#else
++    // Host pass of a .cpp that includes this header: parsed, never run
++    *s = sinf((float) r);
++    *c = cosf((float) r);
++#endif
++}
++
+ #define NEG_INF_F16 __ushort_as_half(0xFC00)
+ #define POS_INF_F16 __ushort_as_half(0x7C00)
+--- a/exllamav3/modules/attention_fn/bc_attn.py
++++ b/exllamav3/modules/attention_fn/bc_attn.py
+@@ -298,6 +298,11 @@
+             sinks = self.sinks,
+         )
+ 
++        # Long-context RoPE phase precision (EXL3_ROPE_FP64=1): the graph's fused rope stage
++        # reads the float64 table; the FP32 member stays for the QSA/Triton stages.
++        if rope is not None and rope.use_fp64 and rope.inv_freq64 is not None:
++            self.bc.set_rope_inv_freq64(rope.inv_freq64)
++
+         # QSA indexer (Qwen3.8-Flash-Next) / NoPE DSA Lightning Indexer (NemoChonk): arm the
+         # sparse-selection stages. The armed instance maintains the key planes in-graph on every
+         # step (both regimes), so the caller must not also run the eager plane upkeep
+@@ -513,7 +518,7 @@
+         pn_o = programs * splits_cap * block_rows * hd_pad
+         pn_ml = programs * splits_cap * block_rows * 2
+         if (ROCM and self.quant and self.head_dim == 128 and self.v_head_dim == 128
+-                and 1 <= q_len <= 16 and self.k_bits == self.v_bits and self.k_bits in (4, 8)):
++                and 1 <= q_len <= 16 and (self.k_bits, self.v_bits) in ((4, 4), (8, 8), (8, 4), (6, 3))):
+             target = 2 * _get_sm_count(self.device)
+             cap = 96 if q_len <= 4 else (48 if q_len <= 8 else 32)
+             hip_splits = max(1, min(target // (bsz * self.num_kv_heads), cap))
+--- a/exllamav3/modules/attention_fn/triton_paged.py
++++ b/exllamav3/modules/attention_fn/triton_paged.py
+@@ -4307,7 +4307,7 @@
+         args.rel_bias is None and
+         args.window_right == 0 and
+         not args.sink_key0 and
+-        k_bits == v_bits and k_bits in (4, 8) and
++        (k_bits, v_bits) in ((4, 4), (8, 8), (8, 4), (6, 3)) and
+         args.num_q_heads % args.num_kv_heads == 0 and
+         (args.num_q_heads // args.num_kv_heads) <= 16 and
+         qk.shape[1] % 64 == 0 and
+@@ -4326,7 +4326,7 @@
+                 ext.hip_q_attn_decode(
+                     args.q, qk, qv, sk, sv, args.block_table, args.cache_seqlens,
+                     out, None, po, pml,
+-                    int(qk.shape[1]), int(k_bits), float(args.sm_scale),
++                    int(qk.shape[1]), int(k_bits), int(v_bits), float(args.sm_scale),
+                     int(wl), 0, int(args.max_kv_len or 0),
+                 )
+                 return out
+--- a/exllamav3/util/rope.py
++++ b/exllamav3/util/rope.py
+@@ -1,5 +1,6 @@
+ from dataclasses import dataclass
+ 
++import os
+ import torch
+ import math
+ from enum import IntEnum
+@@ -75,6 +76,7 @@
+     rope_scaling: dict | None = None,
+     factor: float | None = None,
+     original_max_position_embeddings: int | None = None,
++    dtype: torch.dtype = torch.float32,
+ ) -> torch.Tensor:
+     """
+     Inverse frequency table for one rope family: plain 1 / base^(2i/dim) when rope_scaling
+@@ -86,7 +88,7 @@
+     family (main theta unscaled, compress theta yarn-ramped).
+     factor / original_max_position_embeddings override the dict values when given.
+     """
+-    pos_freqs = base ** (torch.arange(0, dim, 2, device = device).float() / dim)
++    pos_freqs = base ** (torch.arange(0, dim, 2, dtype = dtype, device = device) / dim)
+     inv_freq_extrapolation = 1.0 / pos_freqs
+     is_yarn = rope_scaling is not None and \
+         rope_scaling.get("type", rope_scaling.get("rope_type", "default")) == "yarn"
+@@ -113,8 +115,8 @@
+     low, high = max(low, 0), min(high, dim - 1)
+     if low == high:
+         high += 0.001
+-    linear_func = (torch.arange(dim // 2, dtype = torch.float32, device = device) - low) / (high - low)
+-    inv_freq_extrapolation_factor = 1 - torch.clamp(linear_func, 0, 1).float()
++    linear_func = (torch.arange(dim // 2, dtype = dtype, device = device) - low) / (high - low)
++    inv_freq_extrapolation_factor = 1 - torch.clamp(linear_func, 0, 1).to(dtype)
+     inv_freq_interpolation = 1.0 / (factor * pos_freqs)
+     inv_freq = inv_freq_interpolation * (1 - inv_freq_extrapolation_factor)
+     inv_freq += inv_freq_extrapolation * inv_freq_extrapolation_factor
+@@ -183,6 +185,13 @@
+         self.llama_4_scaling_beta = 0.0
+         self.llama_4_scaling_original = 1  # Unused when beta=0
+ 
++        # Long-context RoPE phase precision: an fp32 inv_freq * position product rounds the angle
++        # to fp32 ulp (up to ~0.023 rad at position 500,000 for theta 500,000) before the kernel's
++        # range reduction. The FP64 table + kernel path keeps the angle exact and reduces modulo
++        # 2*pi in double (see sincos_accurate_f64 in util.cuh); opt-in via EXL3_ROPE_FP64=1.
++        self.use_fp64 = os.environ.get("EXL3_ROPE_FP64", "0") != "0"
++        self.inv_freq64 = None
++
+         t = rope_settings.override_type
+         rs = self.rope_settings
+         if not t:
+@@ -222,6 +231,7 @@
+         dim = rs.rotary_dim or int(rs.head_dim * rs.partial_rotary_factor)
+         inv_freq = 1.0 / (base ** (torch.arange(0, dim, 2, dtype = torch.int64, device = self.device).float() / dim))
+         self.inv_freq, self.attn_factor = inv_freq, 1.0
++        self.inv_freq64 = 1.0 / (base ** (torch.arange(0, dim, 2, dtype = torch.float64, device = self.device) / dim))
+ 
+ 
+     def _rope_params_llama3(self):
+@@ -241,12 +251,26 @@
+         inv_freq = torch.where(is_medium_freq, smoothed_inv_freq, inv_freq_llama)
+         self.inv_freq, self.attn_factor = inv_freq, 1.0
+ 
++        # FP64 mirror of the table (same formula, double precision) for the long-context kernel
++        base = rs.rope_theta
++        dim = rs.rotary_dim or int(rs.head_dim * rs.partial_rotary_factor)
++        inv_freq64 = 1.0 / (base ** (torch.arange(0, dim, 2, dtype = torch.float64, device = self.device) / dim))
++        low_freq_wavelen64 = old_context_len / low_freq_factor
++        high_freq_wavelen64 = old_context_len / high_freq_factor
++        wavelen64 = 2 * math.pi / inv_freq64
++        inv_freq_llama64 = torch.where(wavelen64 > low_freq_wavelen64, inv_freq64 / factor, inv_freq64)
++        smooth_factor64 = (old_context_len / wavelen64 - low_freq_factor) / (high_freq_factor - low_freq_factor)
++        smoothed_inv_freq64 = (1 - smooth_factor64) * inv_freq_llama64 / factor + smooth_factor64 * inv_freq_llama64
++        is_medium_freq64 = (wavelen64 >= high_freq_wavelen64) * (wavelen64 <= low_freq_wavelen64)
++        self.inv_freq64 = torch.where(is_medium_freq64, smoothed_inv_freq64, inv_freq_llama64)
++
+ 
+     def _rope_params_linear(self):
+         rs = self.rope_settings
+         self._rope_params_default()
+         factor = rs.rope_scaling.get("factor", 1.0)
+         self.inv_freq /= factor
++        self.inv_freq64 /= factor
+ 
+ 
+     def _rope_params_proportional(self):
+@@ -275,6 +299,23 @@
+             inv_freq = inv_freq_rotated
+         self.inv_freq, self.attn_factor = inv_freq / factor, 1.0
+ 
++        inv_freq64_rotated = 1.0 / (
++            base ** (
++                torch.arange(0, 2 * rope_angles, 2, dtype = torch.float64, device = self.device) / head_dim
++            )
++        )
++        if nope_angles > 0:
++            inv_freq64 = torch.cat(
++                (
++                    inv_freq64_rotated,
++                    torch.zeros(nope_angles, dtype = torch.float64, device = self.device),
++                ),
++                dim = 0,
++            )
++        else:
++            inv_freq64 = inv_freq64_rotated
++        self.inv_freq64 = inv_freq64 / factor
++
+ 
+     def _rope_params_yarn(self):
+         rs = self.rope_settings
+@@ -334,6 +375,13 @@
+             factor = factor,
+             original_max_position_embeddings = original_max_position_embeddings,
+         )
++        self.inv_freq64 = yarn_inv_freq(
++            dim, base, self.device,
++            rope_scaling = rs.rope_scaling,
++            factor = factor,
++            original_max_position_embeddings = original_max_position_embeddings,
++            dtype = torch.float64,
++        )
+         self.attn_factor = attn_factor
+ 
+ 
+@@ -356,7 +404,15 @@
+             scaling = 1.0
+         inv_freq = 1.0 / (ext_factors * base ** (torch.arange(0, dim, 2, device = self.device).float() / dim))
+         self.inv_freq, self.attn_factor = inv_freq, scaling
++        ext_factors64 = torch.tensor(factors, dtype = torch.float64, device = self.device)
++        self.inv_freq64 = 1.0 / (ext_factors64 * base ** (torch.arange(0, dim, 2, dtype = torch.float64, device = self.device) / dim))
++
+ 
++    def kernel_inv_freq(self) -> torch.Tensor:
++        """inv_freq tensor for ext.rope: the FP64 table when EXL3_ROPE_FP64 is enabled."""
++        if self.use_fp64 and self.inv_freq64 is not None:
++            return self.inv_freq64
++        return self.inv_freq
+ 
+     def compute_sincos(self, position_ids: torch.Tensor):
+         rs = self.rope_settings
+@@ -537,7 +593,7 @@
+         ext.rope(
+             q, out_q,
+             k, out_k,
+-            self.inv_freq if inv_freq is None else inv_freq,
++            self.kernel_inv_freq() if inv_freq is None else inv_freq,
+             position,
+             positions,
+             position_ids,

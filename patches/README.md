@@ -100,3 +100,28 @@ RADIANCE_HOME=../radiance-2.13.0-build/radiance_home \
 RADIANCE_GLIMMER_SELECTOR_GTT=1 GLIMMER_RAD_TREE=1 GLIMMER_RAD_CHAIN=1 \
 ../radiance-2.13.0-build/bin/radiance --config server.yaml
 ```
+
+---
+
+## 3. ExLlamaV3 Wave 2: `gfx1201` DFlash-2 Tree-16, FP64 RoPE, Asymmetric `(6,3)/(8,4)` WMMA & 512K Fit
+
+Layered cleanly on top of [`exl3-pr836-gfx12.patch`](exl3-pr836-gfx12.patch) in order:
+
+1. **[`exl3-tree16-gfx12.patch`](exl3-tree16-gfx12.patch)** — Ports [ExLlamaV3 PR `#821`](https://github.com/turboderp-org/exllamav3/pull/821) (16-node DFlash-2 speculative tree, `EXL3_DFLASH2_TREE=16`) onto our `gfx1201` `q_attn_wmma_split_qhi_kernel` (`179` VGPRs, `0` spills), fixing upstream `dflash2_selector_tree_kernel` shared-memory race, `WALK_THREADS`, `q4w` Triton compatibility, pointer-validated `_compact_tree_kv` caching, and EOS rollback.
+   - **Verified RX 9070 XT gains (`EXL3-KFC-3.35bpw`, pure decode):** **`+22.0%` code** (`79.9 → 97.5 t/s`), **`+22.8%` prose** (`87.1 → 106.9 t/s`, `+14%` vs Triton Tree-16), **`+16.4%` SWA 4.5K** (`160.5 → 186.9 t/s`).
+2. **[`exl3-glimmer-512k.patch`](exl3-glimmer-512k.patch)** — Opt-in pure-Python peak-VRAM controls (`EXL3_DFLASH_TAP_SLICE=256`, `EXL3_DFLASH2_PIN_CONV=1`), fitting `512K` `KFC 3.35bpw` + `Honkware 3.0bpw` DFlash-2 in **`15,538–15,751 MiB` peak** on 16 GB VRAM.
+3. **[`exl3-rope-asymkv-gfx12.patch`](exl3-rope-asymkv-gfx12.patch)** — Adds:
+   - **`EXL3_ROPE_FP64=1` (`sincos_accurate_f64`):** Cuts `pos = 500,000` RoPE error **`3,000×`** (`0.044922 → 0.000015`, `30` VGPRs, `0` spills, zero decode overhead).
+   - **Asymmetric `(K_BITS, V_BITS)` `gfx1201` WMMA:** Extends all 70 `0`-spill kernels to `(4,4)`, `(8,8)`, `(8,4)`, and `(6,3)` across linear and Tree-16 (`28/28` PASS at literal **`0.000000` `max_abs`**).
+   - **500K Glimmer recall finding:** `512K` with `"6,3"` + `EXL3_ROPE_FP64=1` + `EXL3_DFLASH2_TREE=16` cut `500K` crosscheck decode **`5.1×`** (`28.84 → 5.63 s`) in `15,750.5 MiB` peak, while still missing 1/3 needles at `94%` depth — proving the remaining 500K recall wall is **dense-softmax dilution on Glimmer's 13 NoPE (`rope_theta=0`) global layers**, not KV quantization or RoPE drift.
+
+---
+
+## 4. ExLlamaV3 NemoChonk Upgrade (`#837` + `#791` + `#816` + `#813`)
+
+- **Patch:** [`exl3-nemo-next.patch`](exl3-nemo-next.patch) (applied cleanly via `exl3-rdna4-recipes`'s native `setup/build_exllamav3.sh` — **excludes** PR `#836` so `sparse_draft_head: 65536` stays rock-solid).
+- **Verified RX 9070 XT gains (`NemoChonk-Nano-95B SC2.60bpw`, `256K` `Q4` KV):**
+  - **120K / 245K prefill + call:** `65.61 → 62.60 s` (**`-4.6%`**) and `72.74 → 69.27 s` (**`-4.8%`**).
+  - **245K warm `crosscheck`:** `2.56 → 1.75 s` (**`-31.6%` latency / `+46.3%` throughput**).
+  - **`#837` FP16 MoE overflow fix**, **`+200 MiB` more free host RAM**, `0` swap growth, `245K` `3/3` exact recall.
+  - Also verified `sparse_kv_sysmem_layers: 8` + `Q8` KV uses `-404 MiB` less VRAM than `Q4` all-VRAM (`684` vs `1,088 MiB`) with identical 120K/245K recall, at `-20%` short decode — so `Q4` all-VRAM (`N=0`) on this patch remains optimal for speed.

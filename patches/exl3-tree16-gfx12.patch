@@ -1,0 +1,2023 @@
+diff --git a/exllamav3/architecture/dflash2.py b/exllamav3/architecture/dflash2.py
+index 34721397..b29b05f0 100644
+--- a/exllamav3/architecture/dflash2.py
++++ b/exllamav3/architecture/dflash2.py
+@@ -415,6 +415,10 @@ class DFlash2Model(Model):
+ 
+         sh = getattr(lm, "sparse_head", None)
+         flag = params.get("sparse_head") if sh is not None else None
++        tree_size = int(params.get("dflash2_tree_size", 0))
++        want_tree = tree_size == 16 and state.shape[0] == 1 and state.shape[1] == 16
++        tree_temp = float(params.get("dflash2_tree_temp", 1.65 if raw_unscaled else 0.35))
++        tree_spine = bool(params.get("dflash2_tree_spine", False))
+         # A subset smaller than the selector's top-k would hand it empty candidate slots: dense until it grows
+         if flag is True and sh.ready and sh.n_active >= self.selector.top_k:
+             # Draft-only sparse vocabulary subset: its top-k candidates go through the same selector walk
+@@ -424,6 +428,16 @@ class DFlash2Model(Model):
+                 head_softcap = not raw, head_pre_scale = not raw_unscaled, vocab_size = vocab_size,
+             )
+             if cands.shape[-1] == self.selector.top_k:
++                if want_tree:
++                    out, t_parent, t_depth, t_meta = self.selector.tree16_candidates(
++                        to_device(state[:, 1:], dev), to_device(unary, dev), to_device(cands, dev), anchor,
++                        temp_scale = tree_temp, tree_size = tree_size, force_spine = tree_spine,
++                    )
++                    params["dflash2_tree_parent"] = t_parent
++                    params["dflash2_tree_depth"] = t_depth
++                    params["dflash2_tree_meta"] = t_meta
++                    params["dflash2_tree_n"] = tree_size
++                    return out
+                 out, confidence = self.selector.walk_candidates(
+                     to_device(state[:, 1:], dev), to_device(unary, dev), to_device(cands, dev), anchor,
+                     return_confidence = export_conf,
+@@ -438,6 +452,21 @@ class DFlash2Model(Model):
+             full_ids = torch.argmax(logits[:, 1:, :vocab_size], dim = -1)
+             sparse_ids, _ = sh.argmax(lm.prepare_for_device(state[:, 1:].half(), params))
+             sh.record_probe(full_ids, sparse_ids)
++        if want_tree:
++            out, t_parent, t_depth, t_meta = self.selector.tree16_block(
++                to_device(state[:, 1:], dev), to_device(logits[:, 1:], dev), anchor,
++                temp_scale = tree_temp,
++                vocab_size = vocab_size,
++                scale = self.config.output_multiplier,
++                softcap = topk_cap,
++                tree_size = tree_size,
++                force_spine = tree_spine,
++            )
++            params["dflash2_tree_parent"] = t_parent
++            params["dflash2_tree_depth"] = t_depth
++            params["dflash2_tree_meta"] = t_meta
++            params["dflash2_tree_n"] = tree_size
++            return out
+         # [anchor, path...] and [0, score...] straight from the selector, in the block layout
+         # the generator consumes. The head's padded width, the output multiplier and the
+         # softcap (Gemma-class targets) are handled inside the selector's top-k. The state
+diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
+index 11875500..8d09ce1b 100644
+--- a/exllamav3/exllamav3_ext/bindings.cpp
++++ b/exllamav3/exllamav3_ext/bindings.cpp
+@@ -422,6 +422,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+ 
+     m.def("dflash2_dynconv", &dflash2_dynconv, "dflash2_dynconv");
+     m.def("dflash2_selector_walk", &dflash2_selector_walk, "dflash2_selector_walk");
++    m.def("dflash2_selector_tree", &dflash2_selector_tree, "dflash2_selector_tree");
++    m.def("compact_kv_rows", &compact_kv_rows, "compact_kv_rows");
+     m.def("dflash2_topk", &dflash2_topk, "dflash2_topk");
+     m.def("cache_rotate", &cache_rotate, "cache_rotate");
+     m.def("dspark_write_rows", &dspark_write_rows, "dspark_write_rows");
+@@ -443,7 +445,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+           py::arg("page_size") = 256, py::arg("bits") = 4,
+           py::arg("sm_scale") = 0.08838834764831845f,
+           py::arg("window_left") = -1, py::arg("num_splits") = 0,
+-          py::arg("max_kv_len") = 0);
++          py::arg("max_kv_len") = 0, py::arg("tree_meta") = c10::nullopt);
+ #endif
+     m.def("dequant_cache_cont", &dequant_cache_cont, "dequant_cache_cont");
+     m.def("quant_cache_paged", &quant_cache_paged, "quant_cache_paged");
+diff --git a/exllamav3/exllamav3_ext/dflash2.cu b/exllamav3/exllamav3_ext/dflash2.cu
+index d0cab9c4..7019672e 100644
+--- a/exllamav3/exllamav3_ext/dflash2.cu
++++ b/exllamav3/exllamav3_ext/dflash2.cu
+@@ -310,7 +310,6 @@ void dflash2_selector_walk
+     cuda_check(cudaPeekAtLastError());
+ }
+ 
+-
+ // Top-k over the draft block's logits for the selector, one launch for all rows (torch.topk
+ // spends ~18 launches on its radix select). Each row is split over blocks of 256 threads x E
+ // elements; every thread holds its E elements in registers and tracks its running maximum,
+@@ -533,16 +532,37 @@ void dflash2_topk
+                 (logits.stride(1) * logits.element_size()) % 16 == 0, "dflash2_topk: logits rows must be 16-byte aligned");
+     int splits = CEIL_DIVIDE(vocab, TOPK_THREADS * E);
+     int num_rows = bsz * rows;
+-    auto opts_f = at::TensorOptions().dtype(at::kFloat).device(logits.device());
+-    auto opts_i = at::TensorOptions().dtype(at::kInt).device(logits.device());
+-    at::Tensor part_v = at::empty({(int64_t) num_rows * splits * k}, opts_f);
+-    at::Tensor part_ix = at::empty({(int64_t) num_rows * splits * k}, opts_i);
+-    at::Tensor counters = at::zeros({num_rows}, opts_i);
++    int dev_idx = logits.device().index();
++    struct TopkScratch {
++        float* part_v = nullptr;
++        int* part_ix = nullptr;
++        int* counters = nullptr;
++        size_t cap_kv = 0;
++        size_t cap_rows = 0;
++    };
++    static TopkScratch scratch[16];
++    TopkScratch& sc = scratch[dev_idx & 15];
++    size_t need_kv = (size_t) num_rows * splits * k;
++    if (need_kv > sc.cap_kv)
++    {
++        if (sc.part_v) cudaFree(sc.part_v);
++        if (sc.part_ix) cudaFree(sc.part_ix);
++        sc.cap_kv = need_kv;
++        cuda_check(cudaMalloc(&sc.part_v, sc.cap_kv * sizeof(float)));
++        cuda_check(cudaMalloc(&sc.part_ix, sc.cap_kv * sizeof(int)));
++    }
++    if ((size_t) num_rows > sc.cap_rows)
++    {
++        if (sc.counters) cudaFree(sc.counters);
++        sc.cap_rows = (size_t) num_rows;
++        cuda_check(cudaMalloc(&sc.counters, sc.cap_rows * sizeof(int)));
++        cuda_check(cudaMemsetAsync(sc.counters, 0, sc.cap_rows * sizeof(int), stream));
++    }
+ 
+     #define LAUNCH(T, K, E) \
+         dflash2_topk_kernel<T, K, E><<<num_rows * splits, TOPK_THREADS, 0, stream>>> \
+         ((const T*) logits.data_ptr(), logits.stride(0), logits.stride(1), rows, splits, (int) vocab, (float) scale, (float) softcap, \
+-         (float*) part_v.data_ptr(), (int*) part_ix.data_ptr(), (int*) counters.data_ptr(), \
++         sc.part_v, sc.part_ix, sc.counters, \
+          (float*) values.data_ptr(), (int64_t*) indices.data_ptr());
+     #define LAUNCH_E(T, K) if (E == 16) { LAUNCH(T, K, 16) } else { LAUNCH(T, K, 32) }
+     #define LAUNCH_K(T) \
+@@ -553,3 +573,369 @@ void dflash2_topk
+     #undef LAUNCH
+     cuda_check(cudaPeekAtLastError());
+ }
++
++// =================================================================================================
++// Lossless 16-node DFlash-2 probability tree builder (zero extra draft pass!)
++// out_tree_meta has 2 * TREE_N int32 entries:
++//   [0 .. TREE_N-1]          = uint32 ancestor bitmask
++//   [TREE_N .. 2*TREE_N-1]   = node depth (0..rows)
++// =================================================================================================
++
++#define WALK_THREADS 256
++
++template <typename TG, typename TC, int TREE_N>
++__global__ __launch_bounds__(WALK_THREADS)
++void dflash2_selector_tree_kernel
++(
++    const float* __restrict__ unary,
++    const int64_t* __restrict__ cands,
++    const TG* __restrict__ gate,
++    const TC* __restrict__ pred_cb,
++    const TC* __restrict__ succ_cb,
++    const int64_t* __restrict__ anchor,
++    const float inv_temp,
++    const bool force_spine,
++    int64_t* __restrict__ out_ids,
++    int32_t* __restrict__ out_parent,
++    int32_t* __restrict__ out_depth,
++    int32_t* __restrict__ out_tree_meta,
++    const int rows,
++    const int k,
++    const int rank,
++    const int cache_slots
++)
++{
++    extern __shared__ __align__(16) unsigned char smem_raw[];
++    const int rank_pad = (rank + 3) & ~3;
++    const int k_pad = (k + 3) & ~3;
++    float* a_g = (float*) smem_raw;                                    // [rank_pad]
++    float* scores = a_g + rank_pad;                                    // [k_pad]
++    TC* succ_cache = (TC*) (scores + k_pad);                           // [cache_slots * k * rank]
++
++    __shared__ int64_t node_tok[TREE_N];
++    __shared__ int32_t node_par[TREE_N];
++    __shared__ int32_t node_dep[TREE_N];
++    __shared__ uint32_t node_mask[TREE_N];
++    __shared__ float node_prob[TREE_N];
++
++    constexpr int FMAX = 512;
++    __shared__ float f_prob[FMAX];
++    __shared__ int16_t f_par[FMAX];
++    __shared__ int16_t f_dep[FMAX];
++    __shared__ int64_t f_tok[FMAX];
++    __shared__ int f_count;
++    __shared__ int spine_best_fc;
++    __shared__ uint32_t cached_depths;
++
++    const int t = threadIdx.x;
++    const int warp = t / 32, lane = t % 32;
++    const bool vec_succ = ((rank & 7) == 0) && (((uintptr_t) succ_cb & 15) == 0);
++    const int rank_v8 = rank >> 3;
++
++    if (t == 0)
++    {
++        node_tok[0] = anchor[0];
++        node_par[0] = -1;
++        node_dep[0] = 0;
++        node_mask[0] = 1u;
++        node_prob[0] = 1.0f;
++        f_count = 0;
++        cached_depths = 0u;
++    }
++    __syncthreads();
++
++    for (int exp_idx = 0; exp_idx < TREE_N - 1; ++exp_idx)
++    {
++        const int d = node_dep[exp_idx];
++        if (t == 0) spine_best_fc = -1;
++        if (d < rows)
++        {
++            const int64_t pred = node_tok[exp_idx];
++            const TC* a_row = pred_cb + pred * rank;
++            const TG* g_row = gate + (int64_t) d * rank;
++            for (int r = t; r < rank; r += WALK_THREADS)
++                a_g[r] = to_f(a_row[r]) * to_f(g_row[r]);
++
++            const int64_t* c_row = cands + (int64_t) d * k;
++            const float* u_row = unary + (int64_t) d * k;
++            const bool use_cache = (d < cache_slots);
++            const bool load_cache = use_cache && !(cached_depths & (1u << d));
++            if (load_cache)
++            {
++                // First time expanding depth d: load all k succ_cb rows into SMEM via coalesced 16B loads
++                TC* dst_d = succ_cache + (size_t) d * k * rank;
++                if (vec_succ)
++                {
++                    const int total_v8 = k * rank_v8;
++                    for (int idx = t; idx < total_v8; idx += WALK_THREADS)
++                    {
++                        int c = idx / rank_v8;
++                        int v = idx - c * rank_v8;
++                        const int4* src4 = (const int4*) (succ_cb + c_row[c] * rank);
++                        ((int4*) (dst_d + c * rank))[v] = src4[v];
++                    }
++                }
++                else
++                {
++                    const int total_el = k * rank;
++                    for (int idx = t; idx < total_el; idx += WALK_THREADS)
++                    {
++                        int c = idx / rank;
++                        int r = idx - c * rank;
++                        dst_d[idx] = succ_cb[c_row[c] * rank + r];
++                    }
++                }
++            }
++            __syncthreads();
++            if (load_cache && t == 0) cached_depths |= (1u << d);
++            __syncthreads();
++
++            for (int c = warp; c < k; c += WALK_THREADS / 32)
++            {
++                const TC* b_row = use_cache
++                    ? (succ_cache + ((size_t) d * k + c) * rank)
++                    : (succ_cb + c_row[c] * rank);
++                float dot = 0.0f;
++                if (vec_succ)
++                {
++                    const int4* b4 = (const int4*) b_row;
++                    for (int v = lane; v < rank_v8; v += 32)
++                    {
++                        int4 raw = b4[v];
++                        const TC* bs = (const TC*) &raw;
++                        const float* ag = a_g + (v << 3);
++                        #pragma unroll
++                        for (int j = 0; j < 8; ++j)
++                            dot += ag[j] * to_f(bs[j]);
++                    }
++                }
++                else
++                {
++                    for (int r = lane; r < rank; r += 32)
++                        dot += a_g[r] * to_f(b_row[r]);
++                }
++                for (int offset = 16; offset > 0; offset /= 2)
++                    dot += __shfl_xor_sync(0xffffffff, dot, offset);
++                if (lane == 0) scores[c] = u_row[c] + dot;
++            }
++            __syncthreads();
++
++            if (t == 0)
++            {
++                int top_c = 0;
++                float max_s = scores[0];
++                for (int c = 1; c < k; ++c)
++                {
++                    if (scores[c] > max_s) { max_s = scores[c]; top_c = c; }
++                }
++                float sum_e = 0.0f;
++                for (int c = 0; c < k; ++c)
++                {
++                    scores[c] = __expf((scores[c] - max_s) * inv_temp);
++                    sum_e += scores[c];
++                }
++                float inv_sum = (sum_e > 0.0f) ? (node_prob[exp_idx] / sum_e) : 0.0f;
++                int fc = f_count;
++                for (int c = 0; c < k; ++c)
++                {
++                    if (fc < FMAX)
++                    {
++                        if (c == top_c) spine_best_fc = fc;
++                        f_prob[fc] = scores[c] * inv_sum;
++                        f_par[fc] = (int16_t) exp_idx;
++                        f_dep[fc] = (int16_t) (d + 1);
++                        f_tok[fc] = c_row[c];
++                        fc++;
++                    }
++                }
++                f_count = fc;
++            }
++        }
++        __syncthreads();
++
++        if (t == 0)
++        {
++            const int n_new = exp_idx + 1;
++            int best = -1;
++            float best_p = -1.0f;
++            if (force_spine && exp_idx < rows && spine_best_fc >= 0)
++            {
++                best = spine_best_fc;
++                best_p = f_prob[best];
++            }
++            else
++            {
++                const int fc = f_count;
++                for (int i = 0; i < fc; ++i)
++                {
++                    float p = f_prob[i];
++                    if (p <= best_p) continue;
++                    int par = f_par[i];
++                    int64_t tok = f_tok[i];
++                    bool dup = false;
++                    for (int j = 1; j < n_new; ++j)
++                    {
++                        if (node_par[j] == par && node_tok[j] == tok) { dup = true; break; }
++                    }
++                    if (dup) { f_prob[i] = -1.0f; continue; }
++                    best_p = p;
++                    best = i;
++                }
++            }
++            if (best >= 0)
++            {
++                int par = f_par[best];
++                int dep = f_dep[best];
++                node_tok[n_new] = f_tok[best];
++                node_par[n_new] = par;
++                node_dep[n_new] = dep;
++                node_mask[n_new] = node_mask[par] | (1u << n_new);
++                node_prob[n_new] = best_p;
++                f_prob[best] = -1.0f;
++            }
++            else
++            {
++                node_tok[n_new] = node_tok[0];
++                node_par[n_new] = 0;
++                node_dep[n_new] = 1;
++                node_mask[n_new] = 1u | (1u << n_new);
++                node_prob[n_new] = 0.0f;
++            }
++        }
++        __syncthreads();
++    }
++
++    if (t < TREE_N)
++    {
++        out_ids[t] = node_tok[t];
++        out_parent[t] = node_par[t];
++        out_depth[t] = node_dep[t];
++        out_tree_meta[t] = (int32_t) node_mask[t];
++        out_tree_meta[TREE_N + t] = node_dep[t];
++    }
++}
++
++void dflash2_selector_tree
++(
++    const at::Tensor& unary,
++    const at::Tensor& cands,
++    const at::Tensor& gate,
++    const at::Tensor& pred_cb,
++    const at::Tensor& succ_cb,
++    const at::Tensor& anchor,
++    double temp_scale,
++    int64_t tree_size,
++    bool force_spine,
++    at::Tensor& out_ids,
++    at::Tensor& out_parent,
++    at::Tensor& out_depth,
++    at::Tensor& out_tree_meta
++)
++{
++    const at::cuda::OptionalCUDAGuard device_guard(unary.device());
++    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
++
++    TORCH_CHECK(unary.dim() == 3 && unary.size(0) == 1, "dflash2_selector_tree: bsz must be 1");
++    TORCH_CHECK(tree_size == 16, "dflash2_selector_tree: tree_size must be 16");
++    int rows = (int) unary.size(1);
++    int k = (int) unary.size(2);
++    int rank = (int) gate.size(2);
++    TORCH_CHECK(k >= 1 && k <= 32, "dflash2_selector_tree: k must be 1..32");
++    TORCH_CHECK(out_ids.numel() == tree_size && out_parent.numel() == tree_size &&
++                out_depth.numel() == tree_size && out_tree_meta.numel() == 2 * tree_size,
++                "dflash2_selector_tree: output size mismatch");
++
++    float inv_temp = (temp_scale > 1e-6) ? (float) (1.0 / temp_scale) : 1.0f;
++    int dev_idx = unary.device().index();
++    int max_smem_optin = 49152;
++    cudaDeviceGetAttribute(&max_smem_optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev_idx);
++    size_t base_smem = (size_t) (((rank + 3) & ~3) + ((k + 3) & ~3)) * sizeof(float);
++    size_t per_depth_bytes = (size_t) k * rank * 2; // sizeof(half) == sizeof(__nv_bfloat16) == 2
++    // Reserve 16 KB for static __shared__ (node/frontier arrays ~9 KB)
++    size_t avail_cache = (max_smem_optin > (int) (base_smem + 16384)) ? ((size_t) max_smem_optin - base_smem - 16384) : 0;
++    if (avail_cache > 65536) avail_cache = 65536;
++    int cache_slots = (per_depth_bytes > 0) ? (int) (avail_cache / per_depth_bytes) : 0;
++    if (cache_slots > rows) cache_slots = rows;
++    if (cache_slots > 31) cache_slots = 31;
++    size_t smem = base_smem + (size_t) cache_slots * per_depth_bytes;
++
++    #define LAUNCH(TG, TC) \
++        if (smem > 48000) \
++            cudaFuncSetAttribute(dflash2_selector_tree_kernel<TG, TC, 16>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem); \
++        dflash2_selector_tree_kernel<TG, TC, 16><<<1, WALK_THREADS, smem, stream>>> \
++        ( \
++            (const float*) unary.data_ptr(), (const int64_t*) cands.data_ptr(), (const TG*) gate.data_ptr(), \
++            (const TC*) pred_cb.data_ptr(), (const TC*) succ_cb.data_ptr(), (const int64_t*) anchor.data_ptr(), \
++            inv_temp, force_spine, \
++            (int64_t*) out_ids.data_ptr(), (int32_t*) out_parent.data_ptr(), \
++            (int32_t*) out_depth.data_ptr(), (int32_t*) out_tree_meta.data_ptr(), \
++            rows, k, rank, cache_slots \
++        );
++    if (gate.dtype() == at::kHalf) { if (pred_cb.dtype() == at::kHalf) { LAUNCH(half, half) } else { LAUNCH(half, __nv_bfloat16) } }
++    else                           { if (pred_cb.dtype() == at::kHalf) { LAUNCH(float, half) } else { LAUNCH(float, __nv_bfloat16) } }
++    #undef LAUNCH
++    cuda_check(cudaPeekAtLastError());
++}
++
++// =================================================================================================
++// Single-launch in-place KV cache row compaction (ordered per tensor, zero race condition)
++// =================================================================================================
++
++__global__ void compact_kv_rows_kernel
++(
++    const int64_t* __restrict__ ptrs,
++    const int32_t* __restrict__ row_bytes,
++    const int64_t* __restrict__ src_rows,
++    const int64_t* __restrict__ dst_rows,
++    const int num_moves
++)
++{
++    const int b = blockIdx.x;
++    uint8_t* base = (uint8_t*) (uintptr_t) ptrs[b];
++    const int rb = row_bytes[b];
++    const int tid = threadIdx.x;
++    const int nwords = rb >> 2;
++    const int rem_off = nwords << 2;
++
++    for (int m = 0; m < num_moves; ++m)
++    {
++        const int64_t s = src_rows[m];
++        const int64_t d = dst_rows[m];
++        if (s != d)
++        {
++            const uint32_t* sp = (const uint32_t*) (base + s * (int64_t) rb);
++            uint32_t* dp = (uint32_t*) (base + d * (int64_t) rb);
++            for (int i = tid; i < nwords; i += blockDim.x)
++                dp[i] = sp[i];
++            if (tid < (rb - rem_off))
++                base[d * (int64_t) rb + rem_off + tid] = base[s * (int64_t) rb + rem_off + tid];
++        }
++        __syncthreads();
++    }
++}
++
++void compact_kv_rows
++(
++    const at::Tensor& ptrs,
++    const at::Tensor& row_bytes,
++    const at::Tensor& src_rows,
++    const at::Tensor& dst_rows
++)
++{
++    const at::cuda::OptionalCUDAGuard device_guard(ptrs.device());
++    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
++
++    int num_tensors = (int) ptrs.numel();
++    int num_moves = (int) src_rows.numel();
++    if (!num_tensors || !num_moves) return;
++    TORCH_CHECK(row_bytes.numel() == num_tensors && dst_rows.numel() == num_moves, "compact_kv_rows: shape mismatch");
++
++    compact_kv_rows_kernel<<<num_tensors, 128, 0, stream>>>(
++        (const int64_t*) ptrs.data_ptr(),
++        (const int32_t*) row_bytes.data_ptr(),
++        (const int64_t*) src_rows.data_ptr(),
++        (const int64_t*) dst_rows.data_ptr(),
++        num_moves
++    );
++    cuda_check(cudaPeekAtLastError());
++}
+diff --git a/exllamav3/exllamav3_ext/dflash2.cuh b/exllamav3/exllamav3_ext/dflash2.cuh
+index 2263eec2..2b8f5750 100644
+--- a/exllamav3/exllamav3_ext/dflash2.cuh
++++ b/exllamav3/exllamav3_ext/dflash2.cuh
+@@ -33,3 +33,28 @@ void dflash2_topk
+     at::Tensor& values,
+     at::Tensor& indices
+ );
++
++void dflash2_selector_tree
++(
++    const at::Tensor& unary,
++    const at::Tensor& cands,
++    const at::Tensor& gate,
++    const at::Tensor& pred_cb,
++    const at::Tensor& succ_cb,
++    const at::Tensor& anchor,
++    double temp_scale,
++    int64_t tree_size,
++    bool force_spine,
++    at::Tensor& out_ids,
++    at::Tensor& out_parent,
++    at::Tensor& out_depth,
++    at::Tensor& out_tree_meta
++);
++
++void compact_kv_rows
++(
++    const at::Tensor& ptrs,
++    const at::Tensor& row_bytes,
++    const at::Tensor& src_rows,
++    const at::Tensor& dst_rows
++);
+diff --git a/exllamav3/exllamav3_ext/libtorch/attention.cpp b/exllamav3/exllamav3_ext/libtorch/attention.cpp
+index ac462066..912f0cd1 100644
+--- a/exllamav3/exllamav3_ext/libtorch/attention.cpp
++++ b/exllamav3/exllamav3_ext/libtorch/attention.cpp
+@@ -639,6 +639,30 @@ void BC_Attention::configure_slot_qsa
+     }
+ }
+ 
++void BC_Attention::set_slot_tree_meta
++(
++    int bsz,
++    int q_len,
++    int regime,
++    c10::optional<at::Tensor> tree_meta
++)
++{
++    Slot& s = slot(bsz, q_len, regime);
++    TORCH_CHECK(s.configured, "BC_Attention: configure_slot before set_slot_tree_meta");
++    if (tree_meta.has_value())
++    {
++        const at::Tensor& t = tree_meta.value();
++        TORCH_CHECK(t.defined() && t.is_cuda() && t.is_contiguous() && t.dtype() == at::kInt &&
++                    t.numel() == 2 * q_len,
++                    "BC_Attention: tree_meta must be a contiguous int32 CUDA tensor with 2*q_len entries");
++        s.tree_meta = t;
++    }
++    else
++    {
++        s.tree_meta = c10::nullopt;
++    }
++}
++
+ void BC_Attention::configure_slot_hot
+ (
+     int bsz,
+@@ -1512,6 +1536,7 @@ void BC_Attention::run_gr
+             hip_k_bits,
+             hip_sm_scale,
+             hip_window_left,
++            s.tree_meta.has_value() ? (const int32_t*) s.tree_meta.value().data_ptr() : nullptr,
+             s.hip_splits_cap,
+             num_splits,
+             split_len,
+@@ -1545,7 +1570,7 @@ void BC_Attention::run_gr
+             (void*) (intptr_t) split_len,
+             (void*) (intptr_t) (hot ? (int) hot_vbt.size(1) : (int) block_table.size(1)),
+             (void*) (intptr_t) num_splits,
+-            (void*) s.q.data_ptr(),  // sinks: dead arg, slots compile with HAS_SINKS = false
++            s.tree_meta ? (void*) s.tree_meta.value().data_ptr() : (void*) s.q.data_ptr(),  // sinks (dead) or tree_meta when TREE_MASK=True
+         };
+         // Per-query kernels take the clipped relative states and reversed fp16 bank
+         if (per_query)
+diff --git a/exllamav3/exllamav3_ext/libtorch/attention.h b/exllamav3/exllamav3_ext/libtorch/attention.h
+index d592a55a..b25fb188 100644
+--- a/exllamav3/exllamav3_ext/libtorch/attention.h
++++ b/exllamav3/exllamav3_ext/libtorch/attention.h
+@@ -286,6 +286,7 @@ struct BC_Attention
+         at::Tensor rel_st;       // (R, qh * d_rel) projected relative states
+         at::Tensor rel;          // (R, qh, extent) relative bias table
+         at::Tensor qsinks;       // (R, qh) fp32 sink logits
++        c10::optional<at::Tensor> tree_meta; // optional 2*q_len int32: [0..q_len-1] ancestor masks, [q_len..] depths
+ 
+         std::unique_ptr<Graph> graph[2];   // [0] base (no LoRA), [1] with LoRA (lazy)
+     };
+@@ -482,6 +483,14 @@ struct BC_Attention
+         c10::optional<at::Tensor> yp
+     );
+ 
++    void set_slot_tree_meta
++    (
++        int bsz,
++        int q_len,
++        int regime,
++        c10::optional<at::Tensor> tree_meta
++    );
++
+     // Attaches the QSA statics/kernels to an already-configured slot. Selection pieces are
+     // nullopt/null for regime-0 slots
+     void configure_slot_qsa
+diff --git a/exllamav3/exllamav3_ext/libtorch/attention_bc.h b/exllamav3/exllamav3_ext/libtorch/attention_bc.h
+index 64499f4b..5ccb0016 100644
+--- a/exllamav3/exllamav3_ext/libtorch/attention_bc.h
++++ b/exllamav3/exllamav3_ext/libtorch/attention_bc.h
+@@ -198,6 +198,12 @@ py::class_<BC_Attention, std::shared_ptr<BC_Attention>>(m, "BC_Attention").def
+     py::arg("xp"),
+     py::arg("yp")
+ )
++.def("set_slot_tree_meta", &BC_Attention::set_slot_tree_meta,
++    py::arg("bsz"),
++    py::arg("q_len"),
++    py::arg("regime"),
++    py::arg("tree_meta")
++)
+ .def("configure_slot_qsa", &BC_Attention::configure_slot_qsa,
+     py::arg("bsz"),
+     py::arg("q_len"),
+diff --git a/exllamav3/exllamav3_ext/rocm/q_attn_wmma_rdna.cu b/exllamav3/exllamav3_ext/rocm/q_attn_wmma_rdna.cu
+index 9f66430c..21015f44 100644
+--- a/exllamav3/exllamav3_ext/rocm/q_attn_wmma_rdna.cu
++++ b/exllamav3/exllamav3_ext/rocm/q_attn_wmma_rdna.cu
+@@ -236,6 +236,7 @@ __device__ __forceinline__ void rotate_q_head_to_lds(
+     reinterpret_cast<half2*>(dst_row)[lane * 2 + 1] = __floats2half2_rn(v2, v3);
+ }
+ 
++template <bool TREE_MASK = false>
+ __device__ __forceinline__ void online_softmax_and_pack_p(
+     WmmaFragC& S,
+     WmmaFragC (&O_acc)[8],
+@@ -247,7 +248,11 @@ __device__ __forceinline__ void online_softmax_and_pack_p(
+     int q_abs,
+     int window_left,
+     float scale_log2e,
+-    int lane
++    int lane,
++    uint32_t anc_mask = 0u,
++    int q_eff = 0,
++    int q_abs_0 = 0,
++    int tree_len = 0
+ )
+ {
+     const int half_wave = lane >> 4;
+@@ -258,9 +263,27 @@ __device__ __forceinline__ void online_softmax_and_pack_p(
+     for (int i = 0; i < 8; ++i)
+     {
+         int tok = n_base + rdna_wmma::frag_c_col(lane, i);
+-        bool valid = (tok < n_end) && (tok <= q_abs);
+-        if (window_left >= 0)
+-            valid = valid && (tok >= q_abs - window_left);
++        bool valid;
++        if constexpr (TREE_MASK)
++        {
++            // Prefix tokens [0, q_abs_0) are all visible (subject to the sliding window);
++            // among the q_len query tokens at [q_abs_0, q_abs_0 + tree_len) only the
++            // ancestors and self recorded in anc_mask are. The window bound uses the
++            // node's tree depth, matching the RoPE position of that node.
++            const bool in_prefix = (tok < q_abs_0);
++            const int rel = tok - q_abs_0;
++            const bool in_tree = (rel >= 0) && (rel < tree_len) &&
++                (((anc_mask >> (uint32_t) rel) & 1u) != 0u);
++            valid = (tok < n_end) && (in_prefix || in_tree);
++            if (window_left >= 0)
++                valid = valid && (tok >= q_eff - window_left);
++        }
++        else
++        {
++            valid = (tok < n_end) && (tok <= q_abs);
++            if (window_left >= 0)
++                valid = valid && (tok >= q_abs - window_left);
++        }
+         float sv = valid ? (S[i] * scale_log2e) : -INFINITY;
+         s_val[i] = sv;
+         rmax = fmaxf(rmax, sv);
+@@ -1132,7 +1155,7 @@ void q_attn_wmma_split_qm_kernel(
+ // =============================================================================
+ // Q_LEN == 9..16 Split Kernel for gfx12 (Q_LEN warps / CTA, BLOCK_N = 32, 1x KV READ!)
+ // =============================================================================
+-template <int BITS, int Q_LEN>
++template <int BITS, int Q_LEN, bool TREE_MASK = false>
+ __global__ __launch_bounds__(Q_LEN * 32, 1)
+ void q_attn_wmma_split_qhi_kernel(
+     const half* __restrict__ q,
+@@ -1151,7 +1174,8 @@ void q_attn_wmma_split_qhi_kernel(
+     int num_kv_heads,
+     int page_size,
+     float sm_scale,
+-    int window_left
++    int window_left,
++    const int32_t* __restrict__ tree_meta
+ )
+ {
+ #if RDNA_WMMA_GFX12
+@@ -1169,6 +1193,15 @@ void q_attn_wmma_split_qhi_kernel(
+     const int group_size  = num_q_heads / num_kv_heads;
+     const int total_k_len = cache_seqlens[batch] + Q_LEN;
+     const int q_abs       = total_k_len - Q_LEN + qi;
++    const int q_abs_0     = total_k_len - Q_LEN;
++    uint32_t anc_mask     = 0u;
++    int q_eff             = q_abs;
++    if constexpr (TREE_MASK)
++    {
++        // tree_meta layout: [0..Q_LEN-1] ancestor bitmasks, [Q_LEN..2*Q_LEN-1] node depths
++        anc_mask = (uint32_t) tree_meta[qi];
++        q_eff = q_abs_0 + tree_meta[Q_LEN + qi];
++    }
+ 
+     int n_start, n_end;
+     if (window_left >= 0)
+@@ -1374,7 +1407,8 @@ void q_attn_wmma_split_qhi_kernel(
+             }
+ 
+             WmmaFragA p_frag;
+-            online_softmax_and_pack_p(S, O_acc, m, l, p_frag, n_tile, n_end, q_abs, window_left, scale_log2e, lane);
++            online_softmax_and_pack_p<TREE_MASK>(S, O_acc, m, l, p_frag, n_tile, n_end, q_abs, window_left, scale_log2e, lane,
++                                                  anc_mask, q_eff, q_abs_0, Q_LEN);
+ 
+             #pragma unroll
+             for (int dt = 0; dt < 8; ++dt)
+@@ -1407,7 +1441,7 @@ void q_attn_wmma_split_qhi_kernel(
+     (void)q; (void)cache_k; (void)cache_v; (void)block_table; (void)cache_seqlens;
+     (void)k_scales; (void)v_scales; (void)split_len; (void)num_pages_per_seq; (void)num_splits;
+     (void)partial_o; (void)partial_ml; (void)num_q_heads; (void)num_kv_heads;
+-    (void)page_size; (void)sm_scale; (void)window_left;
++    (void)page_size; (void)sm_scale; (void)window_left; (void)tree_meta;
+ #endif
+ }
+ 
+@@ -1509,6 +1543,7 @@ static void launch_split_for_bits(
+     int page_size,
+     float sm_scale,
+     int window_left,
++    const int32_t* tree_meta,
+     int splits_cap,
+     int num_splits,
+     int split_len,
+@@ -1560,24 +1595,27 @@ static void launch_split_for_bits(
+         case 6: LAUNCH_QM(6); break;
+         case 7: LAUNCH_QM(7); break;
+         case 8: LAUNCH_QM(8); break;
+-#define LAUNCH_QHI(QL)                                                                                       \
++#define LAUNCH_QHI(QL, TREE, TPTR)                                                                           \
+         do {                                                                                                 \
+-            auto fn = q_attn_wmma_split_qhi_kernel<BITS, QL>;                                                \
++            auto fn = q_attn_wmma_split_qhi_kernel<BITS, QL, TREE>;                                          \
+             fn<<<grid, (QL) * 32, 0, stream>>>(                                                              \
+                 q_ptr, ck_ptr, cv_ptr, bt_ptr, seq_ptr, po_ptr, pml_ptr,                                     \
+                 split_len, num_pages_per_seq, num_splits, ks_ptr, vs_ptr,                                    \
+-                num_q_heads, num_kv_heads, page_size, sm_scale, window_left                                  \
++                num_q_heads, num_kv_heads, page_size, sm_scale, window_left, TPTR                            \
+             );                                                                                               \
+             kfn = (void*)fn;                                                                                 \
+         } while (0)
+-        case  9: LAUNCH_QHI( 9); break;
+-        case 10: LAUNCH_QHI(10); break;
+-        case 11: LAUNCH_QHI(11); break;
+-        case 12: LAUNCH_QHI(12); break;
+-        case 13: LAUNCH_QHI(13); break;
+-        case 14: LAUNCH_QHI(14); break;
+-        case 15: LAUNCH_QHI(15); break;
+-        case 16: LAUNCH_QHI(16); break;
++        case  9: LAUNCH_QHI( 9, false, nullptr); break;
++        case 10: LAUNCH_QHI(10, false, nullptr); break;
++        case 11: LAUNCH_QHI(11, false, nullptr); break;
++        case 12: LAUNCH_QHI(12, false, nullptr); break;
++        case 13: LAUNCH_QHI(13, false, nullptr); break;
++        case 14: LAUNCH_QHI(14, false, nullptr); break;
++        case 15: LAUNCH_QHI(15, false, nullptr); break;
++        case 16:
++            if (tree_meta) LAUNCH_QHI(16, true, tree_meta);
++            else           LAUNCH_QHI(16, false, nullptr);
++            break;
+         default: TORCH_CHECK(false, "hip_q_attn_launch: unsupported q_len ", q_len);
+     }
+     #undef LAUNCH_QM
+@@ -1659,6 +1697,7 @@ void hip_q_attn_launch(
+     int bits,
+     float sm_scale,
+     int window_left,
++    const int32_t* tree_meta,
+     int splits_cap,
+     int num_splits,
+     int split_len,
+@@ -1667,6 +1706,7 @@ void hip_q_attn_launch(
+ )
+ {
+     const int num_pages_per_seq = (int)block_table.size(1);
++    if (tree_meta) TORCH_CHECK(q_len == 16, "hip_q_attn_launch: tree_meta requires q_len == 16");
+ 
+     const half*     q_ptr   = (const half*)q.data_ptr();
+     const uint32_t* ck_ptr  = (const uint32_t*)cache_k.data_ptr();
+@@ -1683,7 +1723,7 @@ void hip_q_attn_launch(
+     if (bits == 4)
+     {
+         launch_split_for_bits<4>(
+-            bsz, q_len, num_q_heads, num_kv_heads, page_size, sm_scale, window_left,
++            bsz, q_len, num_q_heads, num_kv_heads, page_size, sm_scale, window_left, tree_meta,
+             splits_cap, num_splits, split_len, num_pages_per_seq,
+             q_ptr, ck_ptr, cv_ptr, bt_ptr, seq_ptr, po_ptr, pml_ptr, ks_ptr, vs_ptr,
+             stream, graph
+@@ -1692,7 +1732,7 @@ void hip_q_attn_launch(
+     else
+     {
+         launch_split_for_bits<8>(
+-            bsz, q_len, num_q_heads, num_kv_heads, page_size, sm_scale, window_left,
++            bsz, q_len, num_q_heads, num_kv_heads, page_size, sm_scale, window_left, tree_meta,
+             splits_cap, num_splits, split_len, num_pages_per_seq,
+             q_ptr, ck_ptr, cv_ptr, bt_ptr, seq_ptr, po_ptr, pml_ptr, ks_ptr, vs_ptr,
+             stream, graph
+@@ -1745,7 +1785,8 @@ void hip_q_attn_decode(
+     float sm_scale,
+     int window_left,
+     int num_splits,
+-    int max_kv_len
++    int max_kv_len,
++    c10::optional<at::Tensor> tree_meta
+ )
+ {
+     const at::cuda::OptionalCUDAGuard device_guard(q.device());
+@@ -1780,13 +1821,21 @@ void hip_q_attn_decode(
+ 
+     const bool has_gate = gate.has_value();
+     const void* gate_ptr = has_gate ? gate.value().data_ptr() : nullptr;
++    const int32_t* tree_ptr = nullptr;
++    if (tree_meta && tree_meta->defined())
++    {
++        const at::Tensor& tm = tree_meta.value();
++        TORCH_CHECK(tm.is_cuda() && tm.is_contiguous() && tm.dtype() == at::kInt && tm.numel() == 2 * q_len,
++                    "hip_q_attn_decode: tree_meta must be a contiguous int32 CUDA tensor with 2*q_len entries");
++        tree_ptr = (const int32_t*) tm.data_ptr();
++    }
+ 
+     hip_q_attn_launch(
+         q, cache_k, cache_v, cache_k_scales, cache_v_scales,
+         block_table, cache_seqlens, partial_o, partial_ml, out,
+         gate_ptr, has_gate,
+         bsz, q_len, num_q_heads, num_kv_heads, page_size, bits,
+-        sm_scale, window_left, num_splits, num_splits, split_len,
++        sm_scale, window_left, tree_ptr, num_splits, num_splits, split_len,
+         stream, nullptr
+     );
+ }
+diff --git a/exllamav3/exllamav3_ext/rocm/q_attn_wmma_rdna.cuh b/exllamav3/exllamav3_ext/rocm/q_attn_wmma_rdna.cuh
+index 5f1318e5..f08f029f 100644
+--- a/exllamav3/exllamav3_ext/rocm/q_attn_wmma_rdna.cuh
++++ b/exllamav3/exllamav3_ext/rocm/q_attn_wmma_rdna.cuh
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <ATen/Tensor.h>
++#include <cstdint>
+ #include "../graph.cuh"
+ 
+ #if defined(USE_ROCM)
+@@ -49,6 +50,7 @@ void hip_q_attn_launch(
+     int bits,
+     float sm_scale,
+     int window_left,
++    const int32_t* tree_meta,          // nullable: 2*16 int32 tree meta when q_len == 16
+     int splits_cap,
+     int num_splits,
+     int split_len,
+@@ -74,7 +76,8 @@ void hip_q_attn_decode(
+     float sm_scale,
+     int window_left,
+     int num_splits,
+-    int max_kv_len
++    int max_kv_len,
++    c10::optional<at::Tensor> tree_meta = c10::nullopt
+ );
+ 
+ #endif
+diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
+index 92e9ae77..c5ca236c 100644
+--- a/exllamav3/generator/generator.py
++++ b/exllamav3/generator/generator.py
+@@ -483,6 +483,9 @@ class Generator:
+         # leaving the calibrator inert
+         self.draft_calibrator = None
+         self._draft_conf_round = None
++        self._dflash2_tree_round = None
++        self._tree_compact_global_cache = None
++        self._tree_compact_swa_cache = {}
+         if self.dynamic_draft and self.draft_model is not None:
+             if draft_confidence is None:
+                 low_step_cost = (
+@@ -1509,10 +1512,12 @@ class Generator:
+     def iterate_draftmodel_dflash_gen(self, results: list, window: int):
+ 
+         self._draft_conf_round = None
++        self._dflash2_tree_round = None
+ 
+         # Get shape of active batch
+         batch_size = 0
+         max_seq_len = 0
++        ready_jobs = []
+         for job in self.active_jobs:
+             if not job.is_prefill_done(): continue
+             max_seq_len = max(
+@@ -1521,6 +1526,7 @@ class Generator:
+                 job.get_max_seq_len() + self.draft_model.config.block_size + 1
+             )
+             batch_size += 1
++            ready_jobs.append(job)
+         if batch_size == 0:
+             return None
+ 
+@@ -1565,17 +1571,89 @@ class Generator:
+             "cache": self.draft_cache,
+             "cache_seqlens": cache_seqlens,
+             "moe_cpu_defer_health": True,
++            "pinned_staging": True,
+         }
+         if self.draft_recurrent:
+             params["recurrent_states"] = [job.recurrent_state.draft for job in self.active_jobs if job.is_prefill_done()]
+         if self.draft_calibrator is not None:
+             params["export_draft_conf"] = True
+         params["sparse_head"] = self._sparse_flag
++
++        # Lossless 16-node DFlash-2 speculative tree (single-sequence, block_size=16, BC_Attention)
++        tree_env = os.environ.get("EXL3_DFLASH2_TREE", "0")
++        req_tree_n = 16 if tree_env not in ("0", "", "false", "False") else 0
++        if (
++            req_tree_n == 16
++            and batch_size == 1
++            and window == 15
++            and self.draft_model.config.block_size == 16
++            and not self.model.loaded_tp
++            and self.draft_calibrator is None
++            and not self.prev_ids
++            and hasattr(self.draft_model, "selector")
++            and len(ready_jobs) == 1
++            and len(ready_jobs[0].sequences) == 1
++            and len(ready_jobs[0].sequences[0].sequence_ids) - ready_jobs[0].sequences[0].kv_position == 1
++            and (
++                not self.target_recurrent
++                or (ready_jobs[0].recurrent_state is not None
++                    and type(ready_jobs[0].recurrent_state.target).__name__ == "SWAState")
++            )
++        ):
++            from ..modules.attention_fn.bc_attn import bc_attn_enable as _bc_attn_enable
++            if _bc_attn_enable:
++                params["dflash2_tree_size"] = 16
++                env_temp = os.environ.get("EXL3_DFLASH2_TREE_TEMP")
++                if env_temp is not None:
++                    params["dflash2_tree_temp"] = float(env_temp)
++                params["dflash2_tree_spine"] = os.environ.get("EXL3_DFLASH2_TREE_SPINE", "0") != "0"
++
+         out_state = self.draft_model.forward(
+             input_ids = batch_ids,
+             params = params,
+         )
+         new_ids = self.draft_model.sample_from_state(out_state, params)
++        if "dflash2_tree_meta" in params:
++            tree_n = int(params["dflash2_tree_n"])
++            t_parent = params["dflash2_tree_parent"]
++            t_depth = params["dflash2_tree_depth"]
++            t_meta = params["dflash2_tree_meta"]
++            ids_pin = getattr(self, "_dflash2_tree_ids_pin", None)
++            if ids_pin is None or ids_pin.shape != (1, tree_n):
++                ids_pin = torch.empty((1, tree_n), dtype = torch.long, pin_memory = True)
++                self._dflash2_tree_ids_pin = ids_pin
++            par_pin = getattr(self, "_dflash2_tree_par_pin", None)
++            if par_pin is None or par_pin.shape != (tree_n,):
++                par_pin = torch.empty((tree_n,), dtype = torch.int32, pin_memory = True)
++                self._dflash2_tree_par_pin = par_pin
++            # Enqueue async DtoH copies so tree IDs and parents arrive in pinned RAM during target_fwd
++            ids_pin.copy_(new_ids, non_blocking = True)
++            par_pin.copy_(t_parent, non_blocking = True)
++            emb0 = self.model.modules[0] if getattr(self.model, "modules", None) else None
++            can_gpu_ids = (
++                new_ids.is_cuda
++                and bool(self.stage_devices)
++                and not self.hybrid_draft_tokens
++                and self.draft_calibrator is None
++                and params.get("draft_confidence_len") is None
++                and not ready_jobs[0].embeddings
++                and emb0 is not None
++                and (
++                    (getattr(emb0, "device", None) is not None and torch.device(emb0.device).type == "cuda")
++                    or getattr(emb0, "_zero_copy_enabled", False)
++                )
++            )
++            self._dflash2_tree_round = {
++                "n": tree_n,
++                "parent": t_parent,
++                "parent_pin": par_pin,
++                "ids_pin": ids_pin,
++                "ids_gpu": new_ids if can_gpu_ids else None,
++                "depth": t_depth,
++                "meta": t_meta,
++            }
++            if can_gpu_ids:
++                return new_ids[:, 1:]
+ 
+         # Draft models with a confidence head cap the usable draft length per round;
+         # 0 means no draft position cleared the threshold, so skip drafting entirely
+@@ -1971,7 +2049,122 @@ class Generator:
+             set_moe_cpu_hot(config, text = False, draft = True)
+ 
+ 
++    def _compact_tree_kv(
++        self,
++        batch_states,
++        block_index: torch.Tensor,
++        kv_pos_before: int,
++        accepted_nodes: list[int],
++    ):
++        """Compact accepted non-contiguous tree KV rows into contiguous positions [0..len-1].
++        Since accepted_nodes is in topological order (accepted_nodes[k] >= k), executing moves
++        in ascending destination order inside compact_kv_rows is 100% race-free in place."""
++        moves = [(src, dst) for dst, src in enumerate(accepted_nodes) if src != dst]
++        if not moves:
++            return
++
++        # 1. Global paged KV cache layers (pointer-validated on cache realloc)
++        first_g_ptr = None
++        for _l in self.cache.layers.values():
++            if hasattr(_l, "get_tensors"):
++                for _t in _l.get_tensors():
++                    if _t is not None and _t.is_cuda and _t.dim() >= 2 and _t.shape[1] == PAGE_SIZE:
++                        first_g_ptr = _t.data_ptr(); break
++            if first_g_ptr is not None: break
++        if self._tree_compact_global_cache is None or getattr(self, "_tree_compact_global_ptr", None) != first_g_ptr:
++            self._tree_compact_global_ptr = first_g_ptr
++            by_dev: dict[torch.device, tuple[list[int], list[int]]] = {}
++            for layer in self.cache.layers.values():
++                if not hasattr(layer, "get_tensors"):
++                    continue
++                for t in layer.get_tensors():
++                    if t is None or not t.is_cuda or t.dim() < 2 or t.shape[1] != PAGE_SIZE:
++                        continue
++                    assert t.is_contiguous(), "Tree KV compaction requires contiguous cache tensors"
++                    ptrs, rbs = by_dev.setdefault(t.device, ([], []))
++                    ptrs.append(t.data_ptr())
++                    rbs.append(t.stride(1) * t.element_size())
++            self._tree_compact_global_cache = {
++                dev: (
++                    torch.tensor(ptrs, dtype = torch.int64, device = dev),
++                    torch.tensor(rbs, dtype = torch.int32, device = dev),
++                )
++                for dev, (ptrs, rbs) in by_dev.items()
++            }
++
++        if self._tree_compact_global_cache:
++            phys_src = []
++            phys_dst = []
++            for s, d in moves:
++                ls = kv_pos_before + s
++                ld = kv_pos_before + d
++                phys_src.append(int(block_index[0, ls // PAGE_SIZE].item()) * PAGE_SIZE + (ls % PAGE_SIZE))
++                phys_dst.append(int(block_index[0, ld // PAGE_SIZE].item()) * PAGE_SIZE + (ld % PAGE_SIZE))
++            n_mv = len(phys_src)
++            pin_g = getattr(self, "_tree_compact_pin_g", None)
++            if pin_g is None or pin_g.shape[1] < n_mv:
++                pin_g = torch.empty((2, max(n_mv, 16)), dtype = torch.int64, pin_memory = True)
++                self._tree_compact_pin_g = pin_g
++            for i in range(n_mv):
++                pin_g[0, i] = phys_src[i]
++                pin_g[1, i] = phys_dst[i]
++            dev_g_cache = getattr(self, "_tree_compact_dev_g", None)
++            if dev_g_cache is None:
++                dev_g_cache = {}
++                self._tree_compact_dev_g = dev_g_cache
++            for dev, (ptrs_t, rbs_t) in self._tree_compact_global_cache.items():
++                buf = dev_g_cache.get(dev)
++                if buf is None or buf.shape[1] < n_mv:
++                    buf = torch.empty((2, max(n_mv, 16)), dtype = torch.int64, device = dev)
++                    dev_g_cache[dev] = buf
++                buf[:, :n_mv].copy_(pin_g[:, :n_mv], non_blocking = True)
++                ext.compact_kv_rows(ptrs_t, rbs_t, buf[0, :n_mv], buf[1, :n_mv])
++
++        # 2. Sliding-window (SWA) ring cache layers
++        if batch_states is not None:
++            rs = batch_states[0]
++            first_s_ptr = None
++            for _rsl in rs.cache.get_all_recurrent_layers().values():
++                _ks, _ = _rsl.get_state_tensors()
++                if _ks is not None and _ks[rs.slot] is not None:
++                    first_s_ptr = _ks[rs.slot].data_ptr(); break
++            key = (id(rs.cache), rs.slot, first_s_ptr)
++            swa_by_dev = self._tree_compact_swa_cache.get(key)
++            if swa_by_dev is None:
++                by_dev_swa: dict[torch.device, tuple[list[int], list[int]]] = {}
++                for rsl in rs.cache.get_all_recurrent_layers().values():
++                    ks, vs = rsl.get_state_tensors()
++                    for t in (ks[rs.slot], vs[rs.slot]):
++                        if t is None or not t.is_cuda:
++                            continue
++                        assert t.is_contiguous(), "Tree SWA compaction requires contiguous ring tensors"
++                        ptrs, rbs = by_dev_swa.setdefault(t.device, ([], []))
++                        ptrs.append(t.data_ptr())
++                        rbs.append(t.stride(0) * t.element_size())
++                swa_by_dev = {
++                    dev: (
++                        torch.tensor(ptrs, dtype = torch.int64, device = dev),
++                        torch.tensor(rbs, dtype = torch.int32, device = dev),
++                    )
++                    for dev, (ptrs, rbs) in by_dev_swa.items()
++                }
++                self._tree_compact_swa_cache[key] = swa_by_dev
++
++            if swa_by_dev:
++                ring_base = kv_pos_before - rs.window_beg
++                ring_src = [ring_base + s for s, _ in moves]
++                ring_dst = [ring_base + d for _, d in moves]
++                n_mv = len(ring_src)
++                pin_s = getattr(self, "_tree_compact_pin_s", None)
++                if pin_s is None or pin_s.shape[1] < n_mv:
++                    pin_s = torch.empty((2, max(n_mv, 16)), dtype = torch.int64, pin_memory = True)
++                    self._tree_compact_pin_s = pin_s
++                for i in range(n_mv):
++                    pin_s[0, i] = ring_src[i]
++                    pin_s[1, i] = ring_dst[i]
++                dev_s_cache = getattr(self, "_tree_compact_dev_s", None)
++                if dev_s_cache is None:
++                    dev_s_cache = {}
++                    self._tree_compact_dev_s = dev_s_cache
++                for dev, (ptrs_t, rbs_t) in swa_by_dev.items():
++                    buf = dev_s_cache.get(dev)
++                    if buf is None or buf.shape[1] < n_mv:
++                        buf = torch.empty((2, max(n_mv, 16)), dtype = torch.int64, device = dev)
++                        dev_s_cache[dev] = buf
++                    buf[:, :n_mv].copy_(pin_s[:, :n_mv], non_blocking = True)
++                    ext.compact_kv_rows(ptrs_t, rbs_t, buf[0, :n_mv], buf[1, :n_mv])
++
++
+     def iterate_gen(self, results: list, draft_tokens: torch.Tensor | None = None):
++        tree_round = self._dflash2_tree_round
++        self._dflash2_tree_round = None
+         mtp_stepped = getattr(self, "_mtp_stepped", False)
+         self._mtp_stepped = False
+ 
+@@ -2049,7 +2242,42 @@ class Generator:
+         ext.generator_stage_decode(
+             arena[0], max_pages_batch, seq_bi, seq_kvp, seq_rope, batch_ids, dec_ids, dec_pages, dec_offsets
+         )
+-        if not decode_rows:
++        tree_gpu_fast = (
++            not decode_rows
++            and tree_round is not None
++            and tree_round.get("ids_gpu") is not None
++            and draft_tokens is not None
++            and batch_size == 1
++            and len(batch_jobs) == 1
++            and len(batch_jobs[0].sequences) == 1
++            and not active_embeddings
++            and bool(self.stage_devices)
++        )
++        if tree_gpu_fast:
++            # Zero-sync draft->target handoff: advance page kv_positions and record the known CPU
++            # anchor token without waiting for draft_fwd; accepted draft tokens are written into
++            # page.sequence during the post-verify tree walk before any page can be hashed.
++            seq0 = batch_jobs[0].sequences[0]
++            kvp0 = seq0.kv_position
++            anchor_t = seq0.sequence_ids.torch_slice(kvp0, kvp0 + 1)
++            tokens_to_add = int(tree_round["n"])
++            skvp = kvp0
++            first_slot = True
++            while tokens_to_add:
++                page = seq0.allocated_pages[skvp // PAGE_SIZE]
++                assert page.ref_count == 1
++                tokens_page = min(tokens_to_add, PAGE_SIZE - page.kv_position)
++                if first_slot:
++                    page.sequence[:, page.kv_position:page.kv_position + 1] = anchor_t
++                    first_slot = False
++                page.kv_position += tokens_page
++                skvp += tokens_page
++                tokens_to_add -= tokens_page
++                page.can_revert = False
++            batch_ids = tree_round["ids_gpu"]
++        elif not decode_rows:
++            if draft_tokens is not None and draft_tokens.is_cuda:
++                draft_tokens = draft_tokens.cpu()
+             input_ids_list = []
+             for job in batch_jobs:
+                 input_ids_list += job.get_input_ids_list(draft_tokens, len(input_ids_list), add_to_cache = True)
+@@ -2097,10 +2325,42 @@ class Generator:
+             params["prev_ids"] = prev_ids([seq for job in batch_jobs for seq in job.sequences], seq_kvp, self.prev_ids)
+         if self.draft_model:
+             params.update(self.draft_model.draft_verifier_params)
+-        batch_logits = self.model.forward(
+-            input_ids = batch_ids,
+-            params = params,
++
++        tree_n = int(tree_round["n"]) if tree_round is not None else 0
++        tree_active = (
++            tree_round is not None
++            and tree_n == 16
++            and draft_tokens is not None
++            and batch_size == 1
++            and len(batch_jobs) == 1
++            and len(batch_jobs[0].sequences) == 1
++            and batch_ids.shape == (1, tree_n)
++            and bool(self.stage_devices)
+         )
++        if tree_active:
++            from ..modules.attention_fn.triton_paged import get_tree_meta, reset_tree_meta
++            kv_pos_before = seq_kvp[0]
++            base_pos = int(positions[0].item()) if positions is not None else kv_pos_before
++            tree_devs = list(self.stage_devices)
++            t_meta_src = tree_round["meta"]
++            t_depth_src = tree_round["depth"]
++            for td in tree_devs:
++                get_tree_meta(td, tree_n).copy_(t_meta_src.to(td, non_blocking = True), non_blocking = True)
++            params["positions"] = None
++            params["position_ids"] = (t_depth_src.to(tree_devs[0], non_blocking = True) + base_pos).view(1, tree_n)
++            try:
++                batch_logits = self.model.forward(
++                    input_ids = batch_ids,
++                    params = params,
++                )
++            finally:
++                for td in tree_devs:
++                    reset_tree_meta(td, tree_n)
++        else:
++            batch_logits = self.model.forward(
++                input_ids = batch_ids,
++                params = params,
++            )
+ 
+         # Keep only the fields needed below for draft-cache updates and drop the params dict so it cannot extend
+         # references to recurrent state objects past this iteration.
+@@ -2279,94 +2539,196 @@ class Generator:
+                 st = staged_jobs.get(id(job))
+                 if st is not None:
+                     staged, rng_state = st
+-                for i in range(W):
+-                    positions_used = i + 1
+-                    token_logits = job_logits[:, i:i + 1, :]
+-                    if staged is not None:
+-                        (next_token, next_k_tokens, next_k_probs, next_prob), _ = staged[i]
+-                    else:
+-                        next_token, next_k_tokens, next_k_probs, next_prob = job.receive_logits(
++                if tree_active:
++                    parents_l = tree_round["parent_pin"].tolist() if "parent_pin" in tree_round else tree_round["parent"].tolist()
++                    tree_ids_l = tree_round["ids_pin"][0].tolist() if tree_round.get("ids_gpu") is not None else batch_ids[0].tolist()
++                    children = [[] for _ in range(tree_n)]
++                    for n_idx in range(1, tree_n):
++                        p_idx = parents_l[n_idx]
++                        if 0 <= p_idx < tree_n:
++                            children[p_idx].append((tree_ids_l[n_idx], n_idx))
++                    seq0 = job.sequences[0]
++                    cur_node = 0
++                    accepted_nodes = [0]
++                    positions_used = 0
++                    for step in range(W):
++                        positions_used = step + 1
++                        token_logits = job_logits[:, cur_node:cur_node + 1, :]
++                        if staged is not None:
++                            (next_token, next_k_tokens, next_k_probs, next_prob), _ = staged[cur_node]
++                        else:
++                            next_token, next_k_tokens, next_k_probs, next_prob = job.receive_logits(
++                                token_logits,
++                            )
++                        eos, sampled_token, rq = job.receive_sample(
+                             token_logits,
++                            next_token,
++                            next_k_tokens,
++                            next_k_probs,
++                            next_prob,
++                            results,
+                         )
+-                    eos, sampled_token, rq = job.receive_sample(
+-                        token_logits,
+-                        next_token,
+-                        next_k_tokens,
+-                        next_k_probs,
+-                        next_prob,
+-                        results,
+-                    )
+-
+-                    # Requeue. Requeueing is only supported for single-sequence jobs because the replacement job
+-                    # uses the full sequence generated so far as its next prompt. Unconsumed draft positions must
+-                    # be rejected here so the recurrent state and page positions match the accepted sequence
+-                    # before the requeue stash.
+-                    if len(job.sequences) == 1 and rq:
+-                        if draft_tokens is not None:
+-                            rejected = reject_remainder(job, j, i, batch_states)
+-                        requeuing_jobs.append(job)
+-                        break
+-
+-                    # EOS. Stop sampling this job immediately once a stop condition, filter condition or max
+-                    # token limit produces an EOS event. Draft positions from the EOS position onward were fed
+-                    # to verification but never resolved; count them as rejected so accepted + rejected equals
+-                    # the number of drafted positions (no cache/state rollback needed, the pages are released).
+-                    # The EOS stream event was already built inside receive_sample, so patch its counter too
+-                    if eos:
+-                        num_unresolved = batch_logits.shape[1] - 1 - i if draft_tokens is not None else 0
+-                        if num_unresolved:
+-                            job.rejected_draft_tokens += num_unresolved
+-                            for r_ in reversed(results):
+-                                if r_.get("eos") and r_["job"] is job:
+-                                    if "rejected_draft_tokens" in r_:
+-                                        r_["rejected_draft_tokens"] = job.rejected_draft_tokens
+-                                    break
+-                        completed_jobs.append(job)
+-                        break
+-
+-                    # A banned-string match inside receive_sample just rewound the job, resetting cache pages and
+-                    # rolling back or replacing any recurrent state. The remaining logit positions extend a
+-                    # sequence that no longer exists, so abandon them; everything is already consistent, and the
+-                    # usual rejection rollback and state normalization must not run on top of the rewind.
+-                    if job.checkpoint_rewound:
+-                        job.checkpoint_rewound = False
+-                        rewound_jobs.add(id(job))
+-                        if draft_tokens is not None:
+-                            job.rejected_draft_tokens += batch_logits.shape[1] - 1 - i
++                        if len(job.sequences) == 1 and rq:
++                            rejected = reject_remainder(job, j, step, batch_states)
++                            requeuing_jobs.append(job)
++                            break
++                        if eos:
++                            if len(job.sequences) == 1:
++                                reject_remainder(job, j, step, batch_states)
++                            num_unresolved = W - 1 - step
++                            if num_unresolved:
++                                job.rejected_draft_tokens += num_unresolved
++                                for r_ in reversed(results):
++                                    if r_.get("eos") and r_["job"] is job:
++                                        if "rejected_draft_tokens" in r_:
++                                            r_["rejected_draft_tokens"] = job.rejected_draft_tokens
++                                        break
++                            completed_jobs.append(job)
++                            break
++                        if job.checkpoint_rewound:
++                            job.checkpoint_rewound = False
++                            rewound_jobs.add(id(job))
++                            job.rejected_draft_tokens += W - 1 - step
+                             rejected = -1
+-                        break
++                            break
+ 
+-                    # Continue sampling from logit batch as long as result matches draft, unless hitting
+-                    # checkpoint mark. For speculative decoding, consume additional logits only while the
+-                    # sampled target token matches the draft token. A recurrent checkpoint boundary also stops
+-                    # draft acceptance so state can be stashed at an exact page boundary.
+-                    if draft_tokens is not None and i < batch_logits.shape[1] - 1:
+                         cp_boundary = batch_states is not None and job.is_stash_boundary()
+-                        if draft_tokens[j, i].item() != sampled_token.item() or cp_boundary:
+-                            rejected = reject_remainder(job, j, i, batch_states)
++                        matched_child = -1
++                        if not cp_boundary and step < W - 1:
++                            s_tid = sampled_token.item()
++                            for child_tid, child_node in children[cur_node]:
++                                if child_tid == s_tid:
++                                    matched_child = child_node
++                                    break
++                        if matched_child < 0:
++                            rejected = reject_remainder(job, j, step, batch_states)
+                             break
+-
+-                        # Accept draft token
+                         else:
+                             job.accepted_draft_tokens += 1
+                             accepted_length += 1
++                            accepted_nodes.append(matched_child)
++                            # Keep page.sequence exact before next receive_sample can hash a completed page
++                            log_pos = kv_pos_before + step + 1
++                            seq0.allocated_pages[log_pos // PAGE_SIZE].sequence[0, log_pos % PAGE_SIZE] = s_tid
++                            cur_node = matched_child
+ 
+-                            # Advance filters
+                             for f in job.filters:
+                                 if not f.is_active: continue
+-                                # Both lists take one entry per active filter (prepare_logit_mask indexes them
+-                                # in step)
+                                 if f.use_background_worker():
+                                     job.filter_futures.append(self.filter_pool.submit(f.get_next_logit_mask))
+                                     job.logit_masks.append(None)
+                                 else:
+                                     job.logit_masks.append(f.get_next_logit_mask())
+                                     job.filter_futures.append(None)
+-
+-                            # Update masks and past IDs
+                             job.prepare_logit_mask()
+                             job.prepare_sampling_past_ids()
+ 
++                    # Compact KV cache rows and target export states if accepted path branched off linear order
++                    if id(job) not in rewound_jobs and accepted_nodes != list(range(accepted_length)):
++                        self._compact_tree_kv(batch_states, block_index, kv_pos_before, accepted_nodes)
++                        if p_export_states is not None:
++                            n_acc = len(accepted_nodes)
++                            exp_dev = p_export_states[0].device
++                            pin_i = getattr(self, "_tree_compact_pin_i", None)
++                            if pin_i is None or pin_i.numel() < n_acc:
++                                pin_i = torch.empty(max(n_acc, 16), dtype = torch.long, pin_memory = True)
++                                self._tree_compact_pin_i = pin_i
++                            for k_i, v_i in enumerate(accepted_nodes):
++                                pin_i[k_i] = v_i
++                            dev_i = getattr(self, "_tree_compact_dev_i", None)
++                            if dev_i is None or dev_i.device != exp_dev or dev_i.numel() < n_acc:
++                                dev_i = torch.empty(max(n_acc, 16), dtype = torch.long, device = exp_dev)
++                                self._tree_compact_dev_i = dev_i
++                            dev_i[:n_acc].copy_(pin_i[:n_acc], non_blocking = True)
++                            idx_t = dev_i[:n_acc]
++                            p_export_states = [s.index_select(1, idx_t) for s in p_export_states]
++                else:
++                    for i in range(W):
++                        positions_used = i + 1
++                        token_logits = job_logits[:, i:i + 1, :]
++                        if staged is not None:
++                            (next_token, next_k_tokens, next_k_probs, next_prob), _ = staged[i]
++                        else:
++                            next_token, next_k_tokens, next_k_probs, next_prob = job.receive_logits(
++                                token_logits,
++                            )
++                        eos, sampled_token, rq = job.receive_sample(
++                            token_logits,
++                            next_token,
++                            next_k_tokens,
++                            next_k_probs,
++                            next_prob,
++                            results,
++                        )
++
++                        # Requeue. Requeueing is only supported for single-sequence jobs because the replacement job
++                        # uses the full sequence generated so far as its next prompt. Unconsumed draft positions must
++                        # be rejected here so the recurrent state and page positions match the accepted sequence
++                        # before the requeue stash.
++                        if len(job.sequences) == 1 and rq:
++                            if draft_tokens is not None:
++                                rejected = reject_remainder(job, j, i, batch_states)
++                            requeuing_jobs.append(job)
++                            break
++
++                        # EOS. Stop sampling this job immediately once a stop condition, filter condition or max
++                        # token limit produces an EOS event. Draft positions from the EOS position onward were fed
++                        # to verification but never resolved; count them as rejected so accepted + rejected equals
++                        # the number of drafted positions (no cache/state rollback needed, the pages are released).
++                        # The EOS stream event was already built inside receive_sample, so patch its counter too
++                        if eos:
++                            num_unresolved = batch_logits.shape[1] - 1 - i if draft_tokens is not None else 0
++                            if num_unresolved:
++                                job.rejected_draft_tokens += num_unresolved
++                                for r_ in reversed(results):
++                                    if r_.get("eos") and r_["job"] is job:
++                                        if "rejected_draft_tokens" in r_:
++                                            r_["rejected_draft_tokens"] = job.rejected_draft_tokens
++                                        break
++                            completed_jobs.append(job)
++                            break
++
++                        # A banned-string match inside receive_sample just rewound the job, resetting cache pages and
++                        # rolling back or replacing any recurrent state. The remaining logit positions extend a
++                        # sequence that no longer exists, so abandon them; everything is already consistent, and the
++                        # usual rejection rollback and state normalization must not run on top of the rewind.
++                        if job.checkpoint_rewound:
++                            job.checkpoint_rewound = False
++                            rewound_jobs.add(id(job))
++                            if draft_tokens is not None:
++                                job.rejected_draft_tokens += batch_logits.shape[1] - 1 - i
++                                rejected = -1
++                            break
++
++                        # Continue sampling from logit batch as long as result matches draft, unless hitting
++                        # checkpoint mark. For speculative decoding, consume additional logits only while the
++                        # sampled target token matches the draft token. A recurrent checkpoint boundary also stops
++                        # draft acceptance so state can be stashed at an exact page boundary.
++                        if draft_tokens is not None and i < batch_logits.shape[1] - 1:
++                            cp_boundary = batch_states is not None and job.is_stash_boundary()
++                            if draft_tokens[j, i].item() != sampled_token.item() or cp_boundary:
++                                rejected = reject_remainder(job, j, i, batch_states)
++                                break
++
++                            # Accept draft token
++                            else:
++                                job.accepted_draft_tokens += 1
++                                accepted_length += 1
++
++                                # Advance filters
++                                for f in job.filters:
++                                    if not f.is_active: continue
++                                    # Both lists take one entry per active filter (prepare_logit_mask indexes them
++                                    # in step)
++                                    if f.use_background_worker():
++                                        job.filter_futures.append(self.filter_pool.submit(f.get_next_logit_mask))
++                                        job.logit_masks.append(None)
++                                    else:
++                                        job.logit_masks.append(f.get_next_logit_mask())
++                                        job.filter_futures.append(None)
++
++                                # Update masks and past IDs
++                                job.prepare_logit_mask()
++                                job.prepare_sampling_past_ids()
++
+                 if staged is not None and positions_used < W:
+                     # The serial loop would have drawn one sampler seed per position it reached; pass 1 drew
+                     # W. Rewind the job's RNG and replay only the draws that were used, so a seeded stream
+diff --git a/exllamav3/modules/arch_specific/dflash2.py b/exllamav3/modules/arch_specific/dflash2.py
+index cd6f6e53..5c8176ad 100644
+--- a/exllamav3/modules/arch_specific/dflash2.py
++++ b/exllamav3/modules/arch_specific/dflash2.py
+@@ -386,8 +386,14 @@ class DFlash2Selector(Module):
+         bsz, rows = logits.shape[:2]
+         cuda = ext.HAS_DFLASH2 and hidden.is_cuda and self.pred_codebook.dtype in (torch.half, torch.bfloat16)
+         if cuda and self.top_k in (8, 16, 32) and logits.stride(-1) == 1:
+-            unary = torch.empty((bsz, rows, self.top_k), dtype = torch.float, device = hidden.device)
+-            cands = torch.empty((bsz, rows, self.top_k), dtype = torch.long, device = hidden.device)
++            tbuf = getattr(self, "_topk_bufs", None)
++            key = (bsz, rows, self.top_k, hidden.device)
++            if tbuf is None or tbuf[0] != key:
++                unary = torch.empty((bsz, rows, self.top_k), dtype = torch.float, device = hidden.device)
++                cands = torch.empty((bsz, rows, self.top_k), dtype = torch.long, device = hidden.device)
++                self._topk_bufs = (key, unary, cands)
++            else:
++                _, unary, cands = tbuf
+             ext.dflash2_topk(logits, vocab_size, scale, softcap, unary, cands)
+         else:
+             logits = logits[..., :vocab_size].float() * scale
+@@ -413,6 +419,86 @@ class DFlash2Selector(Module):
+         return self._walk(hidden, gate, unary, cands, anchor_ids.long(), return_confidence, cuda)
+ 
+ 
++    def tree16_block(
++        self,
++        hidden: torch.Tensor,
++        logits: torch.Tensor,
++        anchor_ids: torch.Tensor,
++        temp_scale: float = 0.35,
++        vocab_size: int | None = None,
++        scale: float = 1.0,
++        softcap: float = 0.0,
++        tree_size: int = 16,
++        force_spine: bool = False,
++    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
++        """Build a 16-node speculative tree from draft block logits + pairwise selector."""
++        vocab_size = vocab_size or logits.shape[-1]
++        gate = self.hidden_proj.forward(hidden.half().contiguous(), params = {})
++        anchor_ids = anchor_ids.long()
++        bsz, rows = logits.shape[:2]
++        cuda = ext.HAS_DFLASH2 and hidden.is_cuda and self.pred_codebook.dtype in (torch.half, torch.bfloat16)
++        if cuda and self.top_k in (8, 16, 32) and logits.stride(-1) == 1:
++            tbuf = getattr(self, "_topk_bufs", None)
++            key = (bsz, rows, self.top_k, hidden.device)
++            if tbuf is None or tbuf[0] != key:
++                unary = torch.empty((bsz, rows, self.top_k), dtype = torch.float, device = hidden.device)
++                cands = torch.empty((bsz, rows, self.top_k), dtype = torch.long, device = hidden.device)
++                self._topk_bufs = (key, unary, cands)
++            else:
++                _, unary, cands = tbuf
++            ext.dflash2_topk(logits, vocab_size, scale, softcap, unary, cands)
++        else:
++            logits = logits[..., :vocab_size].float() * scale
++            if softcap > 0.0:
++                logits = torch.tanh(logits / softcap) * softcap
++            unary, cands = torch.topk(logits, self.top_k, dim = -1, sorted = False)
++        return self._tree(hidden, gate, unary, cands, anchor_ids, temp_scale, tree_size, force_spine)
++
++
++    def tree16_candidates(
++        self,
++        hidden: torch.Tensor,
++        unary: torch.Tensor,
++        cands: torch.Tensor,
++        anchor_ids: torch.Tensor,
++        temp_scale: float = 0.35,
++        tree_size: int = 16,
++        force_spine: bool = False,
++    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
++        gate = self.hidden_proj.forward(hidden.half().contiguous(), params = {})
++        return self._tree(hidden, gate, unary, cands, anchor_ids.long(), temp_scale, tree_size, force_spine)
++
++
++    def _tree(self, hidden, gate, unary, cands, anchor_ids, temp_scale: float, tree_size: int = 16, force_spine: bool = False):
++        dev = hidden.device
++        tbuf = getattr(self, "_tree_bufs", None)
++        key = (tree_size, dev)
++        if tbuf is None or tbuf[0] != key:
++            out_ids = torch.empty((tree_size,), dtype = torch.long, device = dev)
++            out_parent = torch.empty((tree_size,), dtype = torch.int32, device = dev)
++            out_depth = torch.empty((tree_size,), dtype = torch.int32, device = dev)
++            out_meta = torch.empty((2 * tree_size,), dtype = torch.int32, device = dev)
++            self._tree_bufs = (key, out_ids, out_parent, out_depth, out_meta)
++        else:
++            _, out_ids, out_parent, out_depth, out_meta = tbuf
++        ext.dflash2_selector_tree(
++            unary.float().contiguous(),
++            cands.long().contiguous(),
++            gate.contiguous(),
++            self.pred_codebook,
++            self.succ_codebook,
++            anchor_ids.to(dev, non_blocking = anchor_ids.is_pinned()).contiguous(),
++            float(temp_scale),
++            int(tree_size),
++            bool(force_spine),
++            out_ids,
++            out_parent,
++            out_depth,
++            out_meta,
++        )
++        return out_ids.unsqueeze(0), out_parent, out_depth, out_meta
++
++
+     def _walk(self, hidden, gate, unary, cands, anchor_ids, return_confidence, cuda):
+         bsz, rows = unary.shape[:2]
+         if cuda:
+diff --git a/exllamav3/modules/attention_fn/bc_attn.py b/exllamav3/modules/attention_fn/bc_attn.py
+index 40f86eb8..519a0b30 100644
+--- a/exllamav3/modules/attention_fn/bc_attn.py
++++ b/exllamav3/modules/attention_fn/bc_attn.py
+@@ -469,11 +469,32 @@ class BCAttn:
+         for b, q, r in sorted(slots, key = lambda s: -s[0] * s[1]):
+             self._configure(b, q, True, r)
+ 
++    def _use_sm120_decode_fp16(self, q_len: int) -> bool:
++        if ROCM or not self.quant or self.per_query or self.qsa or self.hot is not None:
++            return False
++        if float(self.softcap or 0.0) != 0.0 or self.k_bits <= 0 or self.v_bits <= 0:
++            return False
++        if os.environ.get("EXL3_DECODE_FP16_ACC", "1") == "0":
++            return False
++        import triton
++        hd_pad = triton.next_power_of_2(self.head_dim)
++        if hd_pad > 128 or q_len * (self.num_q_heads // self.num_kv_heads) < 128:
++            return False
++        return torch.cuda.get_device_capability(self.device) >= (12, 0)
++
+     def _dense_geometry(self, bsz: int, q_len: int):
+         import triton
+         from .triton_paged import decode_row_layout, decode_launch_overrides, decode_split_target
+         hd_pad = triton.next_power_of_2(self.head_dim)
+         kvh = self.num_kv_heads
++        if self._use_sm120_decode_fp16(q_len):
++            block_rows = 128
++            h_blocks = triton.cdiv(q_len * (self.num_q_heads // kvh), block_rows)
++            block_n, split_warps, split_stages = 128, 8, 3
++            programs = bsz * kvh * h_blocks
++            target = _get_sm_count(self.device)
++            splits_cap = max(1, min(target // programs, 128))
++            return hd_pad, block_n, split_warps, split_stages, block_rows, programs, splits_cap
+         block_n, split_warps, split_stages = attn_decode_config(self.device, hd_pad)
+         env_warps, env_stages, env_block_n = decode_launch_overrides()
+         block_n = env_block_n or block_n
+@@ -532,11 +553,14 @@ class BCAttn:
+             combine_subtiles,
+             decode_row_layout,
+             decode_split_kernel_for,
++            _paged_attn_decode_split_kernel,
++            _paged_attn_decode_split_kernel_tree,
+             _paged_attn_decode_combine_kernel,
+             _paged_attn_decode_split_kernel_pq,
+             _paged_attn_decode_combine_kernel_pq,
+             _paged_kv_update_kernel,
+             _normalize_window,
++            get_tree_meta,
+         )
+ 
+         dev = self.device
+@@ -570,8 +594,22 @@ class BCAttn:
+             SOFTCAP = float(self.softcap or 0.0), FINAL = False, HAS_SINKS = False,
+             BLOCK_ROWS = block_rows, BLOCK_N = block_n,
+         )
+-        split_kernel = decode_split_kernel_for(self.k_bits if self.quant else 0, self.v_bits if self.quant else 0, hd, hd_pad)
+         combine_kernel = _paged_attn_decode_combine_kernel
++        use_tree = (
++            os.environ.get("EXL3_DFLASH2_TREE", "0") != "0"
++            and q_len == 16
++            and causal
++            and not self.per_query
++            and not self.qsa
++            and self.hot is None
++        )
++        if use_tree:
++            split_kernel = _paged_attn_decode_split_kernel_tree
++            sig["sinks"] = "*i32"
++        else:
++            split_kernel = decode_split_kernel_for(
++                self.k_bits if self.quant else 0, self.v_bits if self.quant else 0, hd, hd_pad
++            )
+         if self.per_query:
+             # Per-query forms: factored relative states + flipped fp16 bank, sinks per (row, head) in the combine
+             rb = self.module.rel_bias
+@@ -592,6 +630,9 @@ class BCAttn:
+                 SINK_ROWS = True, REL_EXTENT = rb.extent,
+                 D_REL = d_rel, D_REL_PAD = d_rel_pad, T_W = t_w,
+             )
++        if split_kernel in (_paged_attn_decode_split_kernel, _paged_attn_decode_split_kernel_tree):
++            sig["FP16_ACC"] = "constexpr"
++            consts["FP16_ACC"] = self._use_sm120_decode_fp16(q_len)
+         try:
+             k_split = _compile_kernel(dev, split_kernel, sig, consts, split_warps, split_stages,
+                                       pointer_range_32 = self._pointer_range_32())
+@@ -694,6 +735,8 @@ class BCAttn:
+             block_n, splits_cap, programs,
+             xp, yp,
+         )
++        if q_len == 16:
++            self.bc.set_slot_tree_meta(bsz, q_len, regime, get_tree_meta(dev, q_len) if use_tree else None)
+ 
+         if self.qsa:
+             self._configure_qsa(bsz, q_len, regime)
+diff --git a/exllamav3/modules/attention_fn/triton_paged.py b/exllamav3/modules/attention_fn/triton_paged.py
+index 6c6f6d56..e453629d 100644
+--- a/exllamav3/modules/attention_fn/triton_paged.py
++++ b/exllamav3/modules/attention_fn/triton_paged.py
+@@ -1159,6 +1159,8 @@ def _decode_split_body(
+     D_REL: tl.constexpr,       # > 0: factored rel_bias (rel = clipped states, rel_bank = reversed fp16 bank)
+     D_REL_PAD: tl.constexpr,   # max(16, next_pow2(D_REL))
+     T_W: tl.constexpr,         # next_pow2(BLOCK_N + q_len - 1) for q_len > 1 gather
++    TREE_MASK: tl.constexpr = False,
++    FP16_ACC: tl.constexpr = False,
+ ):
+     """Flash-decoding phase 1: one program per (batch, kv_head, row block, kv split). The rows of a
+     kv head are its (query position, sibling q head) pairs packed densely (decode_row_layout), so a
+@@ -1217,7 +1219,16 @@ def _decode_split_body(
+ 
+     q_abs_0 = total_k_len - q_len
+     q_abs = q_abs_0 + row_q
++    if TREE_MASK:
++        # sinks holds 2 * q_len int32 entries: [0..q_len-1] = uint32 ancestor mask, [q_len..2*q_len-1] = depth
++        t_anc_mask = tl.load(sinks + row_q).to(tl.uint32)
++        t_depth = tl.load(sinks + q_len + row_q)
++        q_eff = q_abs_0 + t_depth
++    else:
++        q_eff = q_abs
+     qk_scale_log2e = scale * 1.4426950408889634
++    if FP16_ACC:
++        q_tile = (q_tile.to(tl.float32) * qk_scale_log2e).to(tl.float16)
+ 
+     if D_REL > 0:
+         offs_rel = tl.arange(0, D_REL_PAD)
+@@ -1241,7 +1252,50 @@ def _decode_split_body(
+     # BLOCK_ROWS == 16 (q_len=1..2), HD_PAD <= 128, and CUDA benefit from it
+     SCALAR_PAGE: tl.constexpr = (page_size % BLOCK_N == 0) and not (_ROCM and HD_PAD >= 256 and BLOCK_ROWS >= 32)
+ 
+-    for n0 in range(n_start, n_end, BLOCK_N):
++    # Unmasked prefix fast-loop for quantized global decode: when there is no sliding window or relative
++    # bias, all tiles strictly before q_abs_0 are 100% unmasked (skipping causal/tree bitmasks and -inf checks).
++    FAST_PREFIX: tl.constexpr = (
++        WINDOW_LEFT < 0 and WINDOW_RIGHT < 0 and REL_EXTENT == 0 and
++        SCALAR_PAGE and QCK > 0 and QCV > 0 and HD_PAD == head_dim
++    )
++    if FAST_PREFIX:
++        unmasked_limit = tl.minimum(n_end, q_abs_0)
++        tail_start = n_start + ((tl.maximum(unmasked_limit - n_start, 0)) // BLOCK_N) * BLOCK_N
++        for n0 in range(n_start, tail_start, BLOCK_N):
++            phys = tl.load(block_table_b + n0 // page_size)
++            base_row = phys.to(tl.int64) * page_size + (n0 % page_size)
++            k_tile = _qc_load_kt(
++                k_cache + base_row * (gpt * QCK),
++                k_scales + base_row * gpt,
++                offs_n_base, kv_head, offs_d, offs_n_base >= 0, QCK, n_kv_heads, head_dim, HD_PAD, False,
++            )
++            if FP16_ACC:
++                scores = tl.dot(q_tile, k_tile, out_dtype=tl.float16).to(tl.float32)
++            else:
++                scores = tl.dot(q_tile, k_tile)
++                if SOFTCAP > 0.0:
++                    scores = (2.0 / (1.0 + tl.exp2(scores * (-2.0 * qk_scale_log2e / SOFTCAP))) - 1.0) * (SOFTCAP * 1.4426950408889634)
++                else:
++                    scores = scores * qk_scale_log2e
++            m_new = tl.maximum(m, tl.max(scores, axis=1))
++            p = tl.exp2(scores - m_new[:, None])
++            alpha = tl.exp2(m - m_new)
++            l = l * alpha + tl.sum(p, axis=1)
++            v_tile = _qc_load_v(
++                v_cache + base_row * (gpt * QCV),
++                v_scales + base_row * gpt,
++                offs_n_base, kv_head, offs_d, offs_n_base >= 0, QCV, n_kv_heads, head_dim, HD_PAD, False,
++            )
++            acc *= alpha[:, None]
++            if FP16_ACC:
++                acc += tl.dot(p.to(tl.float16), v_tile, out_dtype=tl.float16).to(tl.float32)
++            else:
++                acc = tl.dot(p.to(v_tile.dtype), v_tile, acc)
++            m = m_new
++    else:
++        tail_start = n_start
++
++    for n0 in range(tail_start, n_end, BLOCK_N):
+         offs_n = n0 + offs_n_base
+         if SCALAR_PAGE:
+             phys = tl.load(block_table_b + n0 // page_size)
+@@ -1276,11 +1330,14 @@ def _decode_split_body(
+                     k_tile = tl.load(k_ptrs, mask=(offs_n[None, :] < n_end) & d_mask[:, None], other=0.0)
+                 else:
+                     k_tile = tl.load(k_ptrs, mask=offs_n[None, :] < n_end, other=0.0)
+-        scores = tl.dot(q_tile, k_tile)
+-        if SOFTCAP > 0.0:
+-            scores = (2.0 / (1.0 + tl.exp2(scores * (-2.0 * qk_scale_log2e / SOFTCAP))) - 1.0) * (SOFTCAP * 1.4426950408889634)
++        if FP16_ACC:
++            scores = tl.dot(q_tile, k_tile, out_dtype=tl.float16).to(tl.float32)
+         else:
+-            scores = scores * qk_scale_log2e
++            scores = tl.dot(q_tile, k_tile)
++            if SOFTCAP > 0.0:
++                scores = (2.0 / (1.0 + tl.exp2(scores * (-2.0 * qk_scale_log2e / SOFTCAP))) - 1.0) * (SOFTCAP * 1.4426950408889634)
++            else:
++                scores = scores * qk_scale_log2e
+         if REL_EXTENT > 0:
+             if D_REL > 0:
+                 if n0 + BLOCK_N > q_abs_0 - REL_EXTENT:
+@@ -1311,10 +1368,16 @@ def _decode_split_body(
+                 scores += bias.to(tl.float32) * 1.4426950408889634
+ 
+         valid = valid_row[:, None] & (offs_n[None, :] < n_end)
+-        if CAUSAL and q_len > 1:
++        if TREE_MASK:
++            rel_k = offs_n[None, :] - q_abs_0
++            in_prefix = offs_n[None, :] < q_abs_0
++            rel_clamped = tl.maximum(rel_k, 0)
++            in_tree = (rel_k >= 0) & (rel_k < q_len) & (((t_anc_mask[:, None] >> rel_clamped.to(tl.uint32)) & 1) != 0)
++            valid = valid & (in_prefix | in_tree)
++        elif CAUSAL and q_len > 1:
+             valid = valid & (offs_n[None, :] <= q_abs[:, None])
+         if WINDOW_LEFT >= 0:
+-            valid = valid & (offs_n[None, :] >= q_abs[:, None] - WINDOW_LEFT)
++            valid = valid & (offs_n[None, :] >= q_eff[:, None] - WINDOW_LEFT)
+         if WINDOW_RIGHT >= 0 and not CAUSAL:
+             valid = valid & (offs_n[None, :] <= q_abs[:, None] + WINDOW_RIGHT)
+         scores = tl.where(valid, scores, -float("inf"))
+@@ -1349,7 +1412,10 @@ def _decode_split_body(
+                 else:
+                     v_tile = tl.load(v_ptrs, mask=offs_n[:, None] < n_end, other=0.0)
+         acc *= alpha[:, None]
+-        acc = tl.dot(p.to(v_tile.dtype), v_tile, acc)
++        if FP16_ACC:
++            acc += tl.dot(p.to(tl.float16), v_tile, out_dtype=tl.float16).to(tl.float32)
++        else:
++            acc = tl.dot(p.to(v_tile.dtype), v_tile, acc)
+         m = m_new
+         l = l_new
+ 
+@@ -1613,9 +1679,92 @@ def _paged_attn_decode_split_kernel(
+     HAS_SINKS: tl.constexpr,
+     BLOCK_ROWS: tl.constexpr,
+     BLOCK_N: tl.constexpr,
++    FP16_ACC: tl.constexpr = False,
+ ):
+     _decode_split_body(
+-        q, k_cache, v_cache, block_table, cache_seqlens, out, partial_o, partial_ml, k_scales, v_scales, h32, split_len, num_pages_per_seq, num_splits, sinks, q, q, QCK, QCV, q_len, kv_append_len, n_q_heads, n_kv_heads, page_size, head_dim, HD_PAD, scale, CAUSAL, WINDOW_LEFT, WINDOW_RIGHT, SOFTCAP, FINAL, HAS_SINKS, BLOCK_ROWS, BLOCK_N, False, 0, 0, 16, 16,
++        q, k_cache, v_cache, block_table, cache_seqlens, out, partial_o, partial_ml, k_scales, v_scales, h32, split_len, num_pages_per_seq, num_splits, sinks, q, q, QCK, QCV, q_len, kv_append_len, n_q_heads, n_kv_heads, page_size, head_dim, HD_PAD, scale, CAUSAL, WINDOW_LEFT, WINDOW_RIGHT, SOFTCAP, FINAL, HAS_SINKS, BLOCK_ROWS, BLOCK_N, False, 0, 0, 16, 16, False, FP16_ACC,
++    )
++
++
++_tree_meta_bufs: dict[tuple[int, int], torch.Tensor] = {}
++_tree_meta_causal_bufs: dict[tuple[int, int], torch.Tensor] = {}
++
++
++def _make_causal_tree_meta(q_len: int, device: torch.device) -> torch.Tensor:
++    masks = []
++    for i in range(q_len):
++        m = (1 << (i + 1)) - 1
++        if m >= (1 << 31):
++            m -= (1 << 32)
++        masks.append(m)
++    depths = list(range(q_len))
++    return torch.tensor(masks + depths, dtype=torch.int32, device=device)
++
++
++def get_tree_meta(device: torch.device | int, q_len: int = 16) -> torch.Tensor:
++    """Static per-(device, q_len) buffer of 2*q_len int32s: [0..q_len-1] = uint32 ancestor mask,
++    [q_len..2*q_len-1] = depth. Initialized to standard causal lower-triangular mask."""
++    dev = torch.device(device) if not isinstance(device, torch.device) else device
++    idx = dev.index if dev.index is not None else 0
++    key = (idx, q_len)
++    buf = _tree_meta_bufs.get(key)
++    if buf is None:
++        with torch.inference_mode(False):
++            buf = _make_causal_tree_meta(q_len, dev)
++            _tree_meta_bufs[key] = buf
++            _tree_meta_causal_bufs[key] = buf.clone()
++    return buf
++
++
++def reset_tree_meta(device: torch.device | int, q_len: int = 16):
++    """Restore the static per-(device, q_len) tree_meta buffer back to standard causal triangle."""
++    dev = torch.device(device) if not isinstance(device, torch.device) else device
++    idx = dev.index if dev.index is not None else 0
++    key = (idx, q_len)
++    buf = _tree_meta_bufs.get(key)
++    if buf is not None:
++        buf.copy_(_tree_meta_causal_bufs[key], non_blocking=True)
++
++
++@triton.jit
++def _paged_attn_decode_split_kernel_tree(
++    q,
++    k_cache,
++    v_cache,
++    block_table,
++    cache_seqlens,
++    out,
++    partial_o,
++    partial_ml,
++    k_scales,
++    v_scales,
++    h32,
++    split_len,
++    num_pages_per_seq,
++    num_splits,
++    sinks,
++    QCK: tl.constexpr,
++    QCV: tl.constexpr,
++    q_len: tl.constexpr,
++    kv_append_len: tl.constexpr,
++    n_q_heads: tl.constexpr,
++    n_kv_heads: tl.constexpr,
++    page_size: tl.constexpr,
++    head_dim: tl.constexpr,
++    HD_PAD: tl.constexpr,
++    scale: tl.constexpr,
++    CAUSAL: tl.constexpr,
++    WINDOW_LEFT: tl.constexpr,
++    WINDOW_RIGHT: tl.constexpr,
++    SOFTCAP: tl.constexpr,
++    FINAL: tl.constexpr,
++    HAS_SINKS: tl.constexpr,
++    BLOCK_ROWS: tl.constexpr,
++    BLOCK_N: tl.constexpr,
++    FP16_ACC: tl.constexpr = False,
++):
++    _decode_split_body(
++        q, k_cache, v_cache, block_table, cache_seqlens, out, partial_o, partial_ml, k_scales, v_scales, h32, split_len, num_pages_per_seq, num_splits, sinks, q, q, QCK, QCV, q_len, kv_append_len, n_q_heads, n_kv_heads, page_size, head_dim, HD_PAD, scale, CAUSAL, WINDOW_LEFT, WINDOW_RIGHT, SOFTCAP, FINAL, HAS_SINKS, BLOCK_ROWS, BLOCK_N, False, 0, 0, 16, 16, True, FP16_ACC,
+     )
+ 
+ 
+@@ -1970,6 +2119,17 @@ def paged_attn_triton_decode(
+     )
+     per_query = sink_rows or rel_extent > 0
+     d_rel_pad = max(16, triton.next_power_of_2(d_rel)) if d_rel > 0 else 16
++    use_tree = (
++        os.environ.get("EXL3_DFLASH2_TREE", "0") != "0"
++        and q_len == 16
++        and causal
++        and not per_query
++        and not has_sinks
++    )
++    if use_tree:
++        sinks_split = get_tree_meta(q.device, q_len)
++    else:
++        sinks_split = sinks
+ 
+     if qc is not None:
+         k_scales, v_scales, qck, qcv = qc
+@@ -1977,7 +2137,12 @@ def paged_attn_triton_decode(
+     else:
+         k_scales, v_scales, qck, qcv = q, q, 0, 0
+         h32 = q
+-    split_kernel = _paged_attn_decode_split_kernel_pq if per_query else decode_split_kernel_for(qck, qcv, head_dim, hd_pad)
++    if per_query:
++        split_kernel = _paged_attn_decode_split_kernel_pq
++    elif use_tree:
++        split_kernel = _paged_attn_decode_split_kernel_tree
++    else:
++        split_kernel = decode_split_kernel_for(qck, qcv, head_dim, hd_pad)
+ 
+     # Tile and launch shape: explicit arguments win over the EXL3_DEC_* overrides, which win over the
+     # per backend / architecture defaults (util/backend.py)
+@@ -1998,7 +2163,23 @@ def paged_attn_triton_decode(
+         candidates += [(1, bn) for bn in block_ns]
+ 
+     group_size = n_q_heads // n_kv_heads
+-    block_rows, h_blocks = decode_row_layout(q_len, group_size, hd_pad)
++    decode_fp16_acc = (
++        not ROCM and not per_query and qck > 0 and qcv > 0 and
++        hd_pad <= 128 and float(softcap or 0.0) == 0.0 and
++        q_len * group_size >= 128 and
++        os.environ.get("EXL3_DECODE_FP16_ACC", "1") != "0" and
++        split_kernel in (_paged_attn_decode_split_kernel, _paged_attn_decode_split_kernel_tree) and
++        torch.cuda.get_device_capability(q.device) >= (12, 0)
++    )
++    if decode_fp16_acc:
++        block_rows = 128
++        h_blocks = triton.cdiv(q_len * group_size, block_rows)
++        if block_n is None:
++            candidates = [128, 64]
++        num_warps = 8
++        num_stages = 3
++    else:
++        block_rows, h_blocks = decode_row_layout(q_len, group_size, hd_pad)
+     num_pages_per_seq = block_table.shape[1]
+ 
+     # Upper bound on kv length: caller-provided hint, else from the block table shape
+@@ -2012,7 +2193,7 @@ def paged_attn_triton_decode(
+     dev = q.device.index
+     if dev not in _decode_sm_count:
+         _decode_sm_count[dev] = torch.cuda.get_device_properties(q.device).multi_processor_count
+-    target = decode_split_target(_decode_sm_count[dev], q_len)
++    target = _decode_sm_count[dev] if decode_fp16_acc else decode_split_target(_decode_sm_count[dev], q_len)
+ 
+     def split_count(block_n):
+         if num_splits is not None:
+@@ -2033,13 +2214,13 @@ def paged_attn_triton_decode(
+         args = (
+             q, k_cache, v_cache, block_table, cache_seqlens, out, partial_o, partial_ml,
+             k_scales, v_scales, h32,
+-            split_len, num_pages_per_seq, splits, sinks,
++            split_len, num_pages_per_seq, splits, sinks_split,
+         ) + ((rel, rel_bank) if per_query else ()) + (
+             qck, qcv, q_len, kv_append_len, n_q_heads, n_kv_heads,
+             page_size, head_dim, hd_pad, float(softmax_scale),
+             bool(causal), int(window_left), int(window_right), float(softcap or 0.0),
+             splits == 1, has_sinks, block_rows, block_n,
+-        ) + ((sink_rows, rel_extent, d_rel, d_rel_pad, t_w) if per_query else ())
++        ) + ((sink_rows, rel_extent, d_rel, d_rel_pad, t_w) if per_query else ((decode_fp16_acc,) if split_kernel in (_paged_attn_decode_split_kernel, _paged_attn_decode_split_kernel_tree) else ()))
+         return args, splits, partial_o, partial_ml
+ 
+     with torch.cuda.device(q.device):
+@@ -2047,7 +2228,8 @@ def paged_attn_triton_decode(
+         # the kv tile, so the key carries FINAL per candidate
+         finals = tuple(split_count(bn) == 1 for _, bn in candidates)
+         pick_key = (head_dim, hd_pad, qck, qcv, q_len, block_rows, h_blocks, bool(causal), window_left >= 0,
+-                    window_right >= 0, has_sinks, num_warps, tuple(candidates), finals, split_kernel.__name__) + \
++                    window_right >= 0, has_sinks, use_tree, decode_fp16_acc, num_warps, tuple(candidates), finals,
++                    split_kernel.__name__) + \
+                    ((sink_rows, rel_extent, d_rel, d_rel_pad) if per_query else ())
+         num_stages, block_n = pick_config(
+             q.device, "paged_attn_decode", pick_key, candidates,

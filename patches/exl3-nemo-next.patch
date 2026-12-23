@@ -1,0 +1,1243 @@
+diff --git a/doc/env_vars.md b/doc/env_vars.md
+index 649806a0..10de8998 100644
+--- a/doc/env_vars.md
++++ b/doc/env_vars.md
+@@ -14,8 +14,8 @@ A few defaults differ between the CUDA and ROCm builds. They are collected in
+ |---|---|---|---|
+ | `EXL3_QKV_SLICE` | `1` | `0` | the RDNA multi-matrix GEMV has no sliced form |
+ | `EXL3_INT8_GEMV` | `2` | `0` | the RDNA fdot2 GEMVs are faster at these shapes |
+-| `EXL3_MOE_FUSED_ROWS` | `128` | `512` | the RDNA fused MoE kernel tiles the rows itself |
+-| `EXL3_MOE_BATCH_RECON` | `1` | `0` | same |
++| `EXL3_MOE_FUSED_ROWS` | `128` | `128` (`gfx12+`) / `512` (older) | on RDNA4 (`gfx12+`), batched reconstruct above 128 rows is faster and cuts fused scratch 4x |
++| `EXL3_MOE_BATCH_RECON` | `1` | `1` (`gfx12+`) / `0` (older) | same |
+ | `EXL3_MOE_MTILE` | `1` | `0` | same (no 32 / 64-row instances of the RDNA kernel) |
+ 
+ ## Attention
+@@ -385,6 +385,24 @@ QTIP-style small-m fp16 GEMV path, dispatched from the main GEMM entry point whe
+ heuristic applies. `0` disables, `1` uses the measured heuristic envelope (default), `2` forces
+ the path wherever its hard constraints allow (testing).
+ 
++### `EXL3_GEMV_SINGLE_T` (ROCm; default: `2` on the tiles core)
++
++N-tiles per wave in the single-warp (non split-K) RDNA GEMV dot kernel. `2` (default) makes each
++wave cover two adjacent 16-wide N-tiles through the tiles core (`EXL3_ROCM_GEMV_TILES=1`): shared
++A loads, double-wide B reads and a halved grid, which is what lm_head-scale outputs want. `1`
++restores one tile per wave for A/B benchmarking (bit-identical either way). Always `1` on the
++direct/LDS cores, whose grids stay one tile per warp. See also `EXL3_GEMV_TILES_T` for the
++split-K kernels' tiles-per-block.
++
++### `EXL3_GEMV_KSLAB_MB` (ROCm; default: auto `512` above `600` MiB)
++
++K-slab size in MiB for large single-warp RDNA GEMV matrices (such as `K = 8` `lm_head` weights
++exceeding `600` MiB, where RDNA4 hits an L2 TLB reach cliff). When unset, matrices whose weight
++footprint exceeds `600` MiB are walked in contiguous `<= 512` MiB K-slabs chaining an fp32 partial
++accumulator across passes, restoring full HBM bandwidth without copying weights. Set to `0` to
++disable K-slabbing (single pass, for A/B benchmarking), or to a positive integer in MiB to override
++both the trigger threshold and slab size.
++
+ ### `EXL3_GEMV_SMEM` (default: `-1`)
+ 
+ Weight-extraction strategy inside the fp16 GEMV kernel: `-1` picks per bitrate (default), `0`
+@@ -520,6 +538,19 @@ Dense layers and single-expert MoE calls follow `EXL3_INT8_PREFILL` instead.
+ Fewest rows an expert batch needs before it takes the `EXL3_ROCM_MOE_INT8` mainloop; smaller
+ batches stay on the FP16 mainloop.
+ 
++### `EXL3_ROCM_MOE_PIPE_OPT` (ROCm; default: `1` on RDNA4 (gfx12), `0` on RDNA3 (gfx11))
++
++Optimized FP16 pipelined fused-MoE instances for `N = 128` (`EXL3_ROCM_MOE_PIPE=1`, not the INT8
++mainloop; `N = 256` and half-integer rates stay on the plain pipelined kernel). Two changes over
++the plain pipelined kernel, both bit-identical to it for the same launch: row tiles of
++80 / 96 / 128 rows for compile-time rates (plus 128-row runtime-K mul1), so an expert of
++65..128 rows — the bulk of a 4k prefill at `EXL3_MOE_FUSED_ROWS=128` — streams and decodes its
++trellis once instead of twice as the 64 + 16 split did; and double-buffered B staging in LDS
++(`BT_SETS_L = 2`, 32 KB total at `N = 128`, still within the 32 KB/block ceiling for two
++512-thread blocks per WGP), overlapping decode of tile `s + 1` with WMMA B-fragment loads of
++tile `s` and removing one wave barrier per k-tile. Set `0` to run the plain pipelined instances —
++read per call, so one process can A/B both.
++
+ ### `EXL3_DEBUG_AUTOTUNE` (default: unset)
+ 
+ Print every GEMM autotune candidate (shape, LDS, blocks per WGP before and after the clamp, grid)
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k0_n128_cb1.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k0_n128_cb1.cu
+index c1f537dd..d3e96544 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k0_n128_cb1.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k0_n128_cb1.cu
+@@ -4,4 +4,5 @@ fp_exl3_moe_kernel exl3_moe_kernel_k0_n128_cb1() { return exl3_moe_kernel<0, 128
+ 
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k0_n128_cb1_pipe() { return exl3_moe_kernel<0, 128, 1, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k0_n128_cb1_pipe_opt() { return exl3_moe_kernel<0, 128, 1, MOE_TILESIZE_M, false, true, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k0_n128_cb2.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k0_n128_cb2.cu
+index 6de47fb2..63ea0711 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k0_n128_cb2.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k0_n128_cb2.cu
+@@ -4,4 +4,5 @@ fp_exl3_moe_kernel exl3_moe_kernel_k0_n128_cb2() { return exl3_moe_kernel<0, 128
+ 
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k0_n128_cb2_pipe() { return exl3_moe_kernel<0, 128, 2, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k0_n128_cb2_pipe_opt() { return exl3_moe_kernel<0, 128, 2, MOE_TILESIZE_M, false, true, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k1_cb1.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k1_cb1.cu
+index d99262e1..9162e0cf 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k1_cb1.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k1_cb1.cu
+@@ -6,4 +6,5 @@ fp_exl3_moe_kernel exl3_moe_kernel_k1_n256_cb1() { return exl3_moe_kernel<1, 256
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k1_n128_cb1_pipe() { return exl3_moe_kernel<1, 128, 1, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k1_n256_cb1_pipe() { return exl3_moe_kernel<1, 256, 1, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k1_n128_cb1_pipe_opt() { return exl3_moe_kernel<1, 128, 1, MOE_TILESIZE_M, false, true, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k1_cb2.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k1_cb2.cu
+index 99e1875b..f61d9296 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k1_cb2.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k1_cb2.cu
+@@ -6,6 +6,7 @@ fp_exl3_moe_kernel exl3_moe_kernel_k1_n256_cb2() { return exl3_moe_kernel<1, 256
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k1_n128_cb2_pipe() { return exl3_moe_kernel<1, 128, 2, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k1_n256_cb2_pipe() { return exl3_moe_kernel<1, 256, 2, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k1_n128_cb2_pipe_opt() { return exl3_moe_kernel<1, 128, 2, MOE_TILESIZE_M, false, true, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k1_n128_cb2_pipe_i8() { return exl3_moe_kernel<1, 128, 2, MOE_TILESIZE_M, false, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k1_n256_cb2_pipe_i8() { return exl3_moe_kernel<1, 256, 2, MOE_TILESIZE_M, false, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k2_cb1.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k2_cb1.cu
+index 67a8fb0a..859a37ae 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k2_cb1.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k2_cb1.cu
+@@ -6,4 +6,5 @@ fp_exl3_moe_kernel exl3_moe_kernel_k2_n256_cb1() { return exl3_moe_kernel<2, 256
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k2_n128_cb1_pipe() { return exl3_moe_kernel<2, 128, 1, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k2_n256_cb1_pipe() { return exl3_moe_kernel<2, 256, 1, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k2_n128_cb1_pipe_opt() { return exl3_moe_kernel<2, 128, 1, MOE_TILESIZE_M, false, true, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k2_cb2.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k2_cb2.cu
+index 8e74579a..f2aa3980 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k2_cb2.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k2_cb2.cu
+@@ -6,6 +6,7 @@ fp_exl3_moe_kernel exl3_moe_kernel_k2_n256_cb2() { return exl3_moe_kernel<2, 256
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k2_n128_cb2_pipe() { return exl3_moe_kernel<2, 128, 2, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k2_n256_cb2_pipe() { return exl3_moe_kernel<2, 256, 2, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k2_n128_cb2_pipe_opt() { return exl3_moe_kernel<2, 128, 2, MOE_TILESIZE_M, false, true, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k2_n128_cb2_pipe_i8() { return exl3_moe_kernel<2, 128, 2, MOE_TILESIZE_M, false, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k2_n256_cb2_pipe_i8() { return exl3_moe_kernel<2, 256, 2, MOE_TILESIZE_M, false, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k3_cb1.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k3_cb1.cu
+index 0bc26c1d..d7eadd5a 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k3_cb1.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k3_cb1.cu
+@@ -6,4 +6,5 @@ fp_exl3_moe_kernel exl3_moe_kernel_k3_n256_cb1() { return exl3_moe_kernel<3, 256
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k3_n128_cb1_pipe() { return exl3_moe_kernel<3, 128, 1, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k3_n256_cb1_pipe() { return exl3_moe_kernel<3, 256, 1, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k3_n128_cb1_pipe_opt() { return exl3_moe_kernel<3, 128, 1, MOE_TILESIZE_M, false, true, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k3_cb2.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k3_cb2.cu
+index bdd204c3..453e4239 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k3_cb2.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k3_cb2.cu
+@@ -6,6 +6,7 @@ fp_exl3_moe_kernel exl3_moe_kernel_k3_n256_cb2() { return exl3_moe_kernel<3, 256
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k3_n128_cb2_pipe() { return exl3_moe_kernel<3, 128, 2, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k3_n256_cb2_pipe() { return exl3_moe_kernel<3, 256, 2, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k3_n128_cb2_pipe_opt() { return exl3_moe_kernel<3, 128, 2, MOE_TILESIZE_M, false, true, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k3_n128_cb2_pipe_i8() { return exl3_moe_kernel<3, 128, 2, MOE_TILESIZE_M, false, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k3_n256_cb2_pipe_i8() { return exl3_moe_kernel<3, 256, 2, MOE_TILESIZE_M, false, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k4_cb1.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k4_cb1.cu
+index d6e26922..7fd5ae46 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k4_cb1.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k4_cb1.cu
+@@ -6,4 +6,5 @@ fp_exl3_moe_kernel exl3_moe_kernel_k4_n256_cb1() { return exl3_moe_kernel<4, 256
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k4_n128_cb1_pipe() { return exl3_moe_kernel<4, 128, 1, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k4_n256_cb1_pipe() { return exl3_moe_kernel<4, 256, 1, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k4_n128_cb1_pipe_opt() { return exl3_moe_kernel<4, 128, 1, MOE_TILESIZE_M, false, true, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k4_cb2.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k4_cb2.cu
+index 00bc5739..55d17965 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k4_cb2.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k4_cb2.cu
+@@ -6,6 +6,7 @@ fp_exl3_moe_kernel exl3_moe_kernel_k4_n256_cb2() { return exl3_moe_kernel<4, 256
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k4_n128_cb2_pipe() { return exl3_moe_kernel<4, 128, 2, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k4_n256_cb2_pipe() { return exl3_moe_kernel<4, 256, 2, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k4_n128_cb2_pipe_opt() { return exl3_moe_kernel<4, 128, 2, MOE_TILESIZE_M, false, true, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k4_n128_cb2_pipe_i8() { return exl3_moe_kernel<4, 128, 2, MOE_TILESIZE_M, false, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k4_n256_cb2_pipe_i8() { return exl3_moe_kernel<4, 256, 2, MOE_TILESIZE_M, false, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k5_cb1.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k5_cb1.cu
+index 7b36c2ec..fd3e9935 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k5_cb1.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k5_cb1.cu
+@@ -6,4 +6,5 @@ fp_exl3_moe_kernel exl3_moe_kernel_k5_n256_cb1() { return exl3_moe_kernel<5, 256
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k5_n128_cb1_pipe() { return exl3_moe_kernel<5, 128, 1, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k5_n256_cb1_pipe() { return exl3_moe_kernel<5, 256, 1, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k5_n128_cb1_pipe_opt() { return exl3_moe_kernel<5, 128, 1, MOE_TILESIZE_M, false, true, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k5_cb2.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k5_cb2.cu
+index 3d84aa89..1f0b5b8b 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k5_cb2.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k5_cb2.cu
+@@ -6,6 +6,7 @@ fp_exl3_moe_kernel exl3_moe_kernel_k5_n256_cb2() { return exl3_moe_kernel<5, 256
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k5_n128_cb2_pipe() { return exl3_moe_kernel<5, 128, 2, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k5_n256_cb2_pipe() { return exl3_moe_kernel<5, 256, 2, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k5_n128_cb2_pipe_opt() { return exl3_moe_kernel<5, 128, 2, MOE_TILESIZE_M, false, true, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k5_n128_cb2_pipe_i8() { return exl3_moe_kernel<5, 128, 2, MOE_TILESIZE_M, false, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k5_n256_cb2_pipe_i8() { return exl3_moe_kernel<5, 256, 2, MOE_TILESIZE_M, false, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k6_cb1.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k6_cb1.cu
+index 21527cdf..a8b05029 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k6_cb1.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k6_cb1.cu
+@@ -6,4 +6,5 @@ fp_exl3_moe_kernel exl3_moe_kernel_k6_n256_cb1() { return exl3_moe_kernel<6, 256
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k6_n128_cb1_pipe() { return exl3_moe_kernel<6, 128, 1, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k6_n256_cb1_pipe() { return exl3_moe_kernel<6, 256, 1, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k6_n128_cb1_pipe_opt() { return exl3_moe_kernel<6, 128, 1, MOE_TILESIZE_M, false, true, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k6_cb2.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k6_cb2.cu
+index aa12967a..64e2e759 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k6_cb2.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k6_cb2.cu
+@@ -6,4 +6,5 @@ fp_exl3_moe_kernel exl3_moe_kernel_k6_n256_cb2() { return exl3_moe_kernel<6, 256
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k6_n128_cb2_pipe() { return exl3_moe_kernel<6, 128, 2, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k6_n256_cb2_pipe() { return exl3_moe_kernel<6, 256, 2, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k6_n128_cb2_pipe_opt() { return exl3_moe_kernel<6, 128, 2, MOE_TILESIZE_M, false, true, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k7_cb1.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k7_cb1.cu
+index b8a69cef..e434cce1 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k7_cb1.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k7_cb1.cu
+@@ -6,4 +6,5 @@ fp_exl3_moe_kernel exl3_moe_kernel_k7_n256_cb1() { return exl3_moe_kernel<7, 256
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k7_n128_cb1_pipe() { return exl3_moe_kernel<7, 128, 1, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k7_n256_cb1_pipe() { return exl3_moe_kernel<7, 256, 1, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k7_n128_cb1_pipe_opt() { return exl3_moe_kernel<7, 128, 1, MOE_TILESIZE_M, false, true, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k7_cb2.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k7_cb2.cu
+index 012b584d..ba452a46 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k7_cb2.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k7_cb2.cu
+@@ -6,4 +6,5 @@ fp_exl3_moe_kernel exl3_moe_kernel_k7_n256_cb2() { return exl3_moe_kernel<7, 256
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k7_n128_cb2_pipe() { return exl3_moe_kernel<7, 128, 2, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k7_n256_cb2_pipe() { return exl3_moe_kernel<7, 256, 2, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k7_n128_cb2_pipe_opt() { return exl3_moe_kernel<7, 128, 2, MOE_TILESIZE_M, false, true, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k8_cb1.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k8_cb1.cu
+index 48e9f6f0..d4175d5c 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k8_cb1.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k8_cb1.cu
+@@ -6,4 +6,5 @@ fp_exl3_moe_kernel exl3_moe_kernel_k8_n256_cb1() { return exl3_moe_kernel<8, 256
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k8_n128_cb1_pipe() { return exl3_moe_kernel<8, 128, 1, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k8_n256_cb1_pipe() { return exl3_moe_kernel<8, 256, 1, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k8_n128_cb1_pipe_opt() { return exl3_moe_kernel<8, 128, 1, MOE_TILESIZE_M, false, true, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k8_cb2.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k8_cb2.cu
+index 46f5aac1..bb8df6f7 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k8_cb2.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k8_cb2.cu
+@@ -6,4 +6,5 @@ fp_exl3_moe_kernel exl3_moe_kernel_k8_n256_cb2() { return exl3_moe_kernel<8, 256
+ #if defined(USE_ROCM)
+ fp_exl3_moe_kernel exl3_moe_kernel_k8_n128_cb2_pipe() { return exl3_moe_kernel<8, 128, 2, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k8_n256_cb2_pipe() { return exl3_moe_kernel<8, 256, 2, MOE_TILESIZE_M, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k8_n128_cb2_pipe_opt() { return exl3_moe_kernel<8, 128, 2, MOE_TILESIZE_M, false, true, false, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/exl3_gemm_kernel.cuh b/exllamav3/exllamav3_ext/quant/exl3_gemm_kernel.cuh
+index 66ec789e..6d973607 100644
+--- a/exllamav3/exllamav3_ext/quant/exl3_gemm_kernel.cuh
++++ b/exllamav3/exllamav3_ext/quant/exl3_gemm_kernel.cuh
+@@ -361,14 +361,14 @@ void exl3_mgemm_kernel(EXL3_MGEMM_ARGS)
+                 else
+                 {
+                     half* C___ = ((half*) C) + t * stride * size_m * size_n + col;
+-                    half sum = {};
++                    float sum = 0.0f;
+                     for (int j = 0; j < stride; ++j)
+                     {
+                         if (!B_indices || B_indices[t * stride + j] >= 0)
+-                            sum = __hadd(sum, *C___);
++                            sum += __half2float(*C___);
+                         C___ += size_m * size_n;
+                     }
+-                    ((half*) C)[t * size_m * size_n + col] = sum;
++                    ((half*) C)[t * size_m * size_n + col] = __float2half_rn(sum);
+                 }
+             }
+         }
+diff --git a/exllamav3/exllamav3_ext/quant/exl3_moe.cu b/exllamav3/exllamav3_ext/quant/exl3_moe.cu
+index b44da536..f647599a 100644
+--- a/exllamav3/exllamav3_ext/quant/exl3_moe.cu
++++ b/exllamav3/exllamav3_ext/quant/exl3_moe.cu
+@@ -64,6 +64,22 @@ fp_exl3_moe_kernel exl3_moe_kernel_instances_pipe[] =
+     exl3_moe_kernel_k8_n128_cb1_pipe(), exl3_moe_kernel_k8_n256_cb1_pipe(), exl3_moe_kernel_k8_n128_cb2_pipe(), exl3_moe_kernel_k8_n256_cb2_pipe()
+ };
+ 
++// OPT pipelined instances (EXL3_ROCM_MOE_PIPE_OPT): wide 80 / 96 / 128-row tiles + double-buffered
++// B staging for N = 128, indexed [2 * K + cb_idx]. N = 256 and half-integer rates stay on the plain
++// pipe instances (N = 256 wider tiles exceed the 192-VGPR / two-blocks-per-WGP budget)
++fp_exl3_moe_kernel exl3_moe_kernel_instances_pipe_opt[] =
++{
++    exl3_moe_kernel_k0_n128_cb1_pipe_opt(), exl3_moe_kernel_k0_n128_cb2_pipe_opt(),
++    exl3_moe_kernel_k1_n128_cb1_pipe_opt(), exl3_moe_kernel_k1_n128_cb2_pipe_opt(),
++    exl3_moe_kernel_k2_n128_cb1_pipe_opt(), exl3_moe_kernel_k2_n128_cb2_pipe_opt(),
++    exl3_moe_kernel_k3_n128_cb1_pipe_opt(), exl3_moe_kernel_k3_n128_cb2_pipe_opt(),
++    exl3_moe_kernel_k4_n128_cb1_pipe_opt(), exl3_moe_kernel_k4_n128_cb2_pipe_opt(),
++    exl3_moe_kernel_k5_n128_cb1_pipe_opt(), exl3_moe_kernel_k5_n128_cb2_pipe_opt(),
++    exl3_moe_kernel_k6_n128_cb1_pipe_opt(), exl3_moe_kernel_k6_n128_cb2_pipe_opt(),
++    exl3_moe_kernel_k7_n128_cb1_pipe_opt(), exl3_moe_kernel_k7_n128_cb2_pipe_opt(),
++    exl3_moe_kernel_k8_n128_cb1_pipe_opt(), exl3_moe_kernel_k8_n128_cb2_pipe_opt()
++};
++
+ // Half-integer rates on the pipelined mainloop: [K - 1][N_off], mul1 only, uniform gate / up / down
+ // (comp_units/exl3_moe_inst_h*_cb2.cu, ROCm arm)
+ fp_exl3_moe_kernel exl3_moe_kernel_instances_pipe_half[] =
+@@ -162,6 +178,19 @@ static bool moe_half_pipe_enabled()
+     return !(e && e[0] == '0');
+ }
+ 
++// EXL3_ROCM_MOE_PIPE_OPT: 1 = the OPT pipelined instances for N = 128 (row tiles up to 128 rows, so
++// an expert of 65..128 rows streams its trellis once instead of twice, plus double-buffered B staging
++// in 32 KB LDS to overlap decode and fragment loads). Default 1 on gfx12 (RDNA4), 0 elsewhere; 0/1
++// force either way. Output is bit-identical to the plain pipelined kernel for the same launch (see
++// the notes in exl3_moe_kernel.cuh), so one process can A/B both mainloops across calls. Read on
++// every call, like moe_pipe_enabled()
++static bool moe_pipe_opt_enabled(int device)
++{
++    const char* e = getenv("EXL3_ROCM_MOE_PIPE_OPT");
++    if (e && *e) return e[0] != '0';
++    return rocm_is_gfx12(device);
++}
++
+ // Expert group width (blocks per expert): MOE_SMS_PER_EXPERT, or EXL3_ROCM_MOE_GROUP. Sets the buffer
+ // count through exl3_moe_max_concurrency, so it must be in the environment before the model loads
+ static int moe_group_width()
+@@ -176,10 +205,11 @@ static int moe_group_width()
+     return v;
+ }
+ 
+-static int moe_pipe_smem(int n_tile)
++static int moe_pipe_smem(int n_tile, bool opt = false)
+ {
+-    return n_tile == 256 ? moe_pipe::smem_launch_bytes<MOE_TILESIZE_K, 256>()
+-                         : moe_pipe::smem_launch_bytes<MOE_TILESIZE_K, 128>();
++    if (n_tile == 256) return moe_pipe::smem_launch_bytes<MOE_TILESIZE_K, 256>();
++    return opt ? moe_pipe::smem_launch_bytes<MOE_TILESIZE_K, 128, true>()
++               : moe_pipe::smem_launch_bytes<MOE_TILESIZE_K, 128>();
+ }
+ 
+ // Blocks of `kernel` the runtime can keep resident per WGP at the MoE launch shape, capped at 2. The
+@@ -530,14 +560,24 @@ void exl3_moe
+     if (hidden_dim % 256 == 0 && intermediate_dim % 256 == 0 && moe_tile_n_override() != 128) N_off = 1;
+     fp_exl3_moe_kernel kernel;
+ #if defined(USE_ROCM)
++    bool pipe_opt = false;
+     if (pipe)
+     {
+         // The pipelined kernel picks 16 / 32 / 64-row tiles per expert by itself (fixed-K instances), so the
+-        // caller's m_tile tier split runs through the same instance
++        // caller's m_tile tier split runs through the same instance. For N = 128 uniform integer rates, the
++        // OPT instances extend that to 80 / 96 / 128-row tiles and double-buffered B staging (32 KB LDS);
++        // N = 256 and half-integer rates keep the plain pipe instances
+         if (m_tile > 16)
+             TORCH_CHECK(max_tokens_per_expert >= (size_t) m_tile, "exl3_moe: temp buffers hold fewer rows than the tile");
+-        kernel = pipe_half ? exl3_moe_kernel_instances_pipe_half[2 * (K - 1) + N_off]
+-                           : exl3_moe_kernel_instances_pipe[4 * K + 2 * cb_idx + N_off];
++        if (pipe_half)
++            kernel = exl3_moe_kernel_instances_pipe_half[2 * (K - 1) + N_off];
++        else if (N_off == 0 && moe_pipe_opt_enabled(device))
++        {
++            pipe_opt = true;
++            kernel = exl3_moe_kernel_instances_pipe_opt[2 * K + cb_idx];
++        }
++        else
++            kernel = exl3_moe_kernel_instances_pipe[4 * K + 2 * cb_idx + N_off];
+     }
+     else
+     {
+@@ -680,7 +720,7 @@ void exl3_moe
+         pipe && gate_mul1 && K >= 1 && K <= (pipe_half ? 3 : 5) &&
+         rocm_has_wmma_i8(device) && moe_pipe_i8_enabled(device);
+     const int i8_min = moe_pipe_i8_min_rows();
+-    const int fp16_smem = pipe ? moe_pipe_smem(N_off ? 256 : 128) : smem_max;
++    const int fp16_smem = pipe ? moe_pipe_smem(N_off ? 256 : 128, pipe_opt) : smem_max;
+ 
+     if (pipe_i8_avail && count_hi >= i8_min && bsz >= (size_t) i8_min && (count_lo >= i8_min || !_order))
+     {
+diff --git a/exllamav3/exllamav3_ext/quant/exl3_moe_kernel.cuh b/exllamav3/exllamav3_ext/quant/exl3_moe_kernel.cuh
+index 5f0174df..7b4fd702 100644
+--- a/exllamav3/exllamav3_ext/quant/exl3_moe_kernel.cuh
++++ b/exllamav3/exllamav3_ext/quant/exl3_moe_kernel.cuh
+@@ -77,7 +77,19 @@ void moe_gemm_tile
+ // fragment across the row blocks. Mixed-K mul1 kernels (t_bits == 0, cb == 2) also handle half-integer
+ // rates (1.5 / 2.5 / 3.5 bpw) and wide row tiles (64 / 32 / 16) for the common 2.0..4.0 bpw mixed rates,
+ // so mixed-bitrate models (e.g. 3.0/3.5 or 3.0/4.0) stay pipelined and amortize B loads at prefill.
+-template<int t_bits, int cb, int N_TILE, bool t_half>
++//
++// OPT (EXL3_ROCM_MOE_PIPE_OPT, host-side default on for gfx12, N_TILE == 128 only): row tiles up
++// to 128 rows for compile-time rates - 80 / 96 / 128 cover an expert of 65..128 rows in ONE pass,
++// so the trellis of prefill-sized experts (the majority at a 4k prefill with EXL3_MOE_FUSED_ROWS =
++// 128, average ~80 rows at Qwen3-Next geometry) is streamed and decoded once, not twice as the
++// 64 + 16 split does. At N = 128 (FN = 1), 128 rows use 64 accumulator VGPRs and double-buffered
++// B staging fits in 32 KB LDS, keeping two 512-thread blocks per WGP with zero register spills;
++// N = 256 (FN = 2) stays on the plain pipelined kernel (<= 64 rows) because wider tiles exceed the
++// 192-VGPR budget. Runtime-K mul1 gets the 128-row tile on top of the existing wide chain. Each
++// row block accumulates the same k order regardless of how rows are grouped into tiles, and the
++// stream-K slices depend only on (size_k, size_n, grid), so an expert's output is bit-identical
++// between the OPT and the existing dispatch.
++template<int t_bits, int cb, int N_TILE, bool t_half, bool OPT = false>
+ __device__ __forceinline__
+ void moe_gemm_rows_pipe
+ (
+@@ -91,22 +103,43 @@ void moe_gemm_rows_pipe
+     const int K
+ )
+ {
++    static_assert(!OPT || N_TILE == 128, "PIPE_OPT wide tiles are for N_TILE == 128 only");
+     constexpr int PB = t_half ? EXL3_HALF_BITS(t_bits) : t_bits;
+     #define PIPE_ARGS(MT) in_addr, trellis, out_addr, MIN(size_m, MT), size_k, size_n, locks
+     #define PIPE_DISPATCH_WIDE(BITS) \
+         do { \
+-            if (size_m > 24) { moe_pipe::moe_gemm_pipe<BITS, cb, 4, MOE_TILESIZE_K, N_TILE>(PIPE_ARGS(64)); tm = 64; } \
+-            else             { moe_pipe::moe_gemm_pipe<BITS, cb, 1, MOE_TILESIZE_K, N_TILE>(PIPE_ARGS(16)); tm = 16; } \
++            if constexpr (OPT) { \
++                if (size_m > 80)      { moe_pipe::moe_gemm_pipe<BITS, cb, 8, MOE_TILESIZE_K, N_TILE, true>(PIPE_ARGS(128)); tm = 128; } \
++                else if (size_m > 48) { moe_pipe::moe_gemm_pipe<BITS, cb, 4, MOE_TILESIZE_K, N_TILE, true>(PIPE_ARGS(64)); tm = 64; } \
++                else if (size_m > 16) { moe_pipe::moe_gemm_pipe<BITS, cb, 2, MOE_TILESIZE_K, N_TILE, true>(PIPE_ARGS(32)); tm = 32; } \
++                else                  { moe_pipe::moe_gemm_pipe<BITS, cb, 1, MOE_TILESIZE_K, N_TILE, true>(PIPE_ARGS(16)); tm = 16; } \
++            } else { \
++                if (size_m > 24) { moe_pipe::moe_gemm_pipe<BITS, cb, 4, MOE_TILESIZE_K, N_TILE>(PIPE_ARGS(64)); tm = 64; } \
++                else             { moe_pipe::moe_gemm_pipe<BITS, cb, 1, MOE_TILESIZE_K, N_TILE>(PIPE_ARGS(16)); tm = 16; } \
++            } \
+         } while (0)
+     while (size_m > 0)
+     {
+         int tm = 16;
+         if constexpr (t_bits)
+         {
+-            if (size_m > 48)      { moe_pipe::moe_gemm_pipe<PB, cb, 4, MOE_TILESIZE_K, N_TILE>(PIPE_ARGS(64)); tm = 64; }
+-            else if (size_m > 32) { moe_pipe::moe_gemm_pipe<PB, cb, 3, MOE_TILESIZE_K, N_TILE>(PIPE_ARGS(48)); tm = 48; }
+-            else if (size_m > 16) { moe_pipe::moe_gemm_pipe<PB, cb, 2, MOE_TILESIZE_K, N_TILE>(PIPE_ARGS(32)); tm = 32; }
+-            else                  { moe_pipe::moe_gemm_pipe<PB, cb, 1, MOE_TILESIZE_K, N_TILE>(PIPE_ARGS(16)); tm = 16; }
++            if constexpr (OPT)
++            {
++                if (size_m > 96)      { moe_pipe::moe_gemm_pipe<PB, cb, 8, MOE_TILESIZE_K, N_TILE, true>(PIPE_ARGS(128)); tm = 128; }
++                else if (size_m > 80) { moe_pipe::moe_gemm_pipe<PB, cb, 6, MOE_TILESIZE_K, N_TILE, true>(PIPE_ARGS(96)); tm = 96; }
++                else if (size_m > 64) { moe_pipe::moe_gemm_pipe<PB, cb, 5, MOE_TILESIZE_K, N_TILE, true>(PIPE_ARGS(80)); tm = 80; }
++                else if (size_m > 48) { moe_pipe::moe_gemm_pipe<PB, cb, 4, MOE_TILESIZE_K, N_TILE, true>(PIPE_ARGS(64)); tm = 64; }
++                else if (size_m > 32) { moe_pipe::moe_gemm_pipe<PB, cb, 3, MOE_TILESIZE_K, N_TILE, true>(PIPE_ARGS(48)); tm = 48; }
++                else if (size_m > 16) { moe_pipe::moe_gemm_pipe<PB, cb, 2, MOE_TILESIZE_K, N_TILE, true>(PIPE_ARGS(32)); tm = 32; }
++                else                  { moe_pipe::moe_gemm_pipe<PB, cb, 1, MOE_TILESIZE_K, N_TILE, true>(PIPE_ARGS(16)); tm = 16; }
++            }
++            else
++            {
++                if (size_m > 48)      { moe_pipe::moe_gemm_pipe<PB, cb, 4, MOE_TILESIZE_K, N_TILE>(PIPE_ARGS(64)); tm = 64; }
++                else if (size_m > 32) { moe_pipe::moe_gemm_pipe<PB, cb, 3, MOE_TILESIZE_K, N_TILE>(PIPE_ARGS(48)); tm = 48; }
++                else if (size_m > 16) { moe_pipe::moe_gemm_pipe<PB, cb, 2, MOE_TILESIZE_K, N_TILE>(PIPE_ARGS(32)); tm = 32; }
++                else                  { moe_pipe::moe_gemm_pipe<PB, cb, 1, MOE_TILESIZE_K, N_TILE>(PIPE_ARGS(16)); tm = 16; }
++            }
+         }
+         else if constexpr (cb == 2)
+         {
+@@ -193,7 +226,9 @@ void moe_gemm_rows_pipe_i8
+ // PIPE (RDNA only): true = the g/u/d GEMMs run the pipelined mainloop (EXL3_ROCM_MOE_PIPE=1, default),
+ // false = the shared inner through moe_gemm_tile (the CUDA path, EXL3_ROCM_MOE_PIPE=0 on RDNA).
+ // PIPE_I8 (RDNA only, mul1): true = INT8 WMMA pipelined mainloop (EXL3_ROCM_MOE_INT8=1, gfx11/gfx12).
+-template<int t_bits, int MOE_TILESIZE_N, int cb, int M_TILE = MOE_TILESIZE_M, bool t_half = false, bool PIPE = false, bool PIPE_I8 = false>
++// PIPE_OPT (RDNA only, N = 128 only): pipelined mainloop with wide 80 / 96 / 128-row tiles and
++// double-buffered B staging (EXL3_ROCM_MOE_PIPE_OPT, default on for gfx12). CUDA never instantiates it.
++template<int t_bits, int MOE_TILESIZE_N, int cb, int M_TILE = MOE_TILESIZE_M, bool t_half = false, bool PIPE = false, bool PIPE_I8 = false, bool PIPE_OPT = false>
+ __global__ __launch_bounds__(EXL3_GEMM_BASE_THREADS * MOE_TILESIZE_K / 16)
+ EXL3_MOE_KERNEL_ATTR
+ void exl3_moe_kernel(EXL3_MOE_KERNEL_ARGS)
+@@ -469,7 +504,7 @@ void exl3_moe_kernel(EXL3_MOE_KERNEL_ARGS)
+             if constexpr (PIPE_I8)
+                 moe_gemm_rows_pipe_i8<t_bits, MOE_TILESIZE_N, t_half>(in_addr, trellis, out_addr, token_count, size_k, size_n, locks);
+             else if constexpr (PIPE)
+-                moe_gemm_rows_pipe<t_bits, cb, MOE_TILESIZE_N, t_half>(in_addr, trellis, out_addr, token_count, size_k, size_n, locks, K);
++                moe_gemm_rows_pipe<t_bits, cb, MOE_TILESIZE_N, t_half, PIPE_OPT>(in_addr, trellis, out_addr, token_count, size_k, size_n, locks, K);
+             else
+                 gemm(in_addr, out_addr, trellis, K, size_k, size_n);
+         }
+diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_kernel_rdna.cuh b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_kernel_rdna.cuh
+index 1f313ab1..26801a23 100644
+--- a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_kernel_rdna.cuh
++++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_kernel_rdna.cuh
+@@ -42,13 +42,28 @@
+ #define EXL3_GEMV_SH_STRIDE 18
+ #define EXL3_GEMV_SH_QUANT_U16 (16 * 8)
+ 
+-static inline size_t exl3_gemv_smem_bytes(int warps_per_block)
++// __device__ __host__ on this one and its wrapper below: the host launch
++// sites size the carve with them AND the kernels compute their pointer
++// offsets with the same calls.
++__device__ __host__ static inline size_t exl3_gemv_smem_bytes(int warps_per_block)
+ {
+     return (size_t) warps_per_block *
+            (16 * EXL3_GEMV_SH_STRIDE * sizeof(half) +
+             EXL3_GEMV_SH_QUANT_U16 * sizeof(uint16_t));
+ }
+ 
++// Bytes reserved at the head of the dynamic carve for the LDS core's per-warp
++// B staging (sh_b_dq + sh_b_quant). The TILES and DIRECT cores never touch
++// those buffers, so they reserve nothing -- at 16 warps that is 13 KiB per
++// block, which is what capped occupancy on the TILES kernels. ONE definition,
++// used by every host launch site AND by the kernels' pointer offsets (which
++// take the same runtime core argument the launch passed), so the size and the
++// layout cannot drift apart.
++__device__ __host__ static inline size_t exl3_gemv_smem_bytes_lds_b(int core, int warps_per_block)
++{
++    return core == EXL3_GEMV_CORE_LDS ? exl3_gemv_smem_bytes(warps_per_block) : 0;
++}
++
+ // =============================================================================
+ // Dot-product tile loop -- shared between the single-matrix GEMV kernel below
+ // and the multi-matrix (expert-batched) GEMV in exl3_mgemv_rdna.cu
+@@ -435,19 +450,31 @@ void exl3_gemv_dot_kernel
+     void* __restrict__ C,
+     const int size_k,
+     const int size_n,
+-    const int core
++    const int core,
++    const int tpb,            // adjacent N-tiles per warp, TILES core (exl3_gemv_single_t)
++    const int kb_begin,       // K-slab start (in 16-wide k-tiles); 0 for single-pass
++    const int kb_end,         // K-slab end   (in 16-wide k-tiles); size_k/16 for single-pass
++    float* __restrict__ acc_buf,  // partial fp32 accumulator when !c_fp32 && multi-slab (else null)
++    const int kslab_flags     // bit 0: add prior acc, bit 1: write fp32 partial instead of final C
+ )
+ {
+     const int warp_id = threadIdx.x / 32;
+     const int lane = threadIdx.x % 32;
+ 
+-    // Each warp handles one N-tile (16 outputs)
+-    const int tile_n = blockIdx.x * WARPS_PER_BLOCK + warp_id;
+     const int n_tiles = size_n / 16;
+ 
++    // tpb = 2 (host only offers it with core == TILES and an even-pair grid):
++    // each warp covers two adjacent N-tiles through exl3_gemv_dot_tile_tiles
++    // <T = 2> -- one shared A load stream, double-wide B reads, half the grid.
++    // Each tile's accumulator still walks k = kb_begin .. kb_end in the
++    // one-tile order, so both outputs stay bit-identical to tpb = 1.
++    const bool pair = (tpb >= 2) && (core == EXL3_GEMV_CORE_TILES);
++    const int tile_n = (blockIdx.x * WARPS_PER_BLOCK + warp_id) * (pair ? 2 : 1);
++
+     if (tile_n >= n_tiles) return;
+ 
+-    // Dynamic shared memory -- layout mirrors exl3_gemv_smem_bytes() above
++    // Dynamic shared memory -- layout mirrors exl3_gemv_smem_bytes_lds_b()
++    // above: the staging buffers exist only for the LDS core.
+     extern __shared__ char shared_mem[];
+ 
+     constexpr int SH_STRIDE = EXL3_GEMV_SH_STRIDE;
+@@ -458,22 +485,38 @@ void exl3_gemv_dot_kernel
+     half* my_sh_b = sh_b_dq + warp_id * 16 * SH_STRIDE;
+     uint16_t* my_sh_b_quant = sh_b_quant + warp_id * EXL3_GEMV_SH_QUANT_U16;
+ 
++    #define EXL3_GEMV_STORE(tn, v) \
++        if (lane < 16) { \
++            const int out_idx = (tn) * 16 + lane; \
++            float val = (v); \
++            if (kslab_flags & 1) \
++                val += acc_buf ? acc_buf[out_idx] : ((const float*) C)[out_idx]; \
++            if (kslab_flags & 2) { \
++                if (acc_buf) acc_buf[out_idx] = val; \
++                else ((float*) C)[out_idx] = val; \
++            } else { \
++                if constexpr (c_fp32) ((float*) C)[out_idx] = val; \
++                else ((half*) C)[out_idx] = __float2half(val); \
++            } \
++        }
++
++    if (pair && tile_n + 1 < n_tiles)
++    {
++        float o[2];
++        exl3_gemv_dot_tile_tiles<bits, cb, 1, false, exl3_tiles_u_single_t2<bits>(), 2>
++            (A, 0, B, n_tiles, tile_n, lane, kb_begin, kb_end, o);
++        EXL3_GEMV_STORE(tile_n, o[0])
++        EXL3_GEMV_STORE(tile_n + 1, o[1])
++        return;
++    }
++
+     float accum = exl3_gemv_dot_tile_sel<bits, cb, false, true>
+     (
+-        core, A, B, size_k, n_tiles, tile_n, lane, my_sh_b, my_sh_b_quant, 0, size_k / 16
++        core, A, B, size_k, n_tiles, tile_n, lane, my_sh_b, my_sh_b_quant, kb_begin, kb_end
+     );
+ 
+-    // =========================================================================
+-    // Step 4: Write output
+-    // =========================================================================
+-    if (lane < 16)
+-    {
+-        const int out_idx = tile_n * 16 + lane;
+-        if constexpr (c_fp32)
+-            ((float*) C)[out_idx] = accum;
+-        else
+-            ((half*) C)[out_idx] = __float2half(accum);
+-    }
++    EXL3_GEMV_STORE(tile_n, accum)
++    #undef EXL3_GEMV_STORE
+ }
+ 
+ // =============================================================================
+@@ -498,9 +541,9 @@ void exl3_gemv_dot_kernel
+ // reduction has a __syncthreads); the return value is the full dot product,
+ // meaningful for warp 0 lanes 0-15 only.
+ 
+-static inline size_t exl3_gemv_smem_bytes_splitk(int warps_per_block)
++static inline size_t exl3_gemv_smem_bytes_splitk(int core, int warps_per_block)
+ {
+-    return exl3_gemv_smem_bytes(warps_per_block) +
++    return exl3_gemv_smem_bytes_lds_b(core, warps_per_block) +
+            (size_t) warps_per_block * 16 * EXL3_GEMV_TILES_TMAX * sizeof(float);
+ }
+ 
+@@ -689,11 +732,14 @@ __device__ __forceinline__ void exl3_gemv_rotate_in
+ 
+ // Dynamic shared memory: the single-matrix carve (per-warp B staging, plus the
+ // split-K reduction slots) followed by the rotated input, size_k halves. Both
+-// base carves are multiples of 8 bytes, which the half4 stores need.
+-static inline size_t exl3_gemv_smem_bytes_fused(int warps_per_block, bool splitk, int size_k)
++// base carves are multiples of 8 bytes, which the half4 stores need. The B
++// staging is core-sized (exl3_gemv_smem_bytes_lds_b): nothing on the TILES /
++// DIRECT cores. core comes first everywhere so no call site can pair the old
++// argument order with the new meaning.
++static inline size_t exl3_gemv_smem_bytes_fused(int core, int warps_per_block, bool splitk, int size_k)
+ {
+-    size_t base = splitk ? exl3_gemv_smem_bytes_splitk(warps_per_block)
+-                         : exl3_gemv_smem_bytes(warps_per_block);
++    size_t base = splitk ? exl3_gemv_smem_bytes_splitk(core, warps_per_block)
++                         : exl3_gemv_smem_bytes_lds_b(core, warps_per_block);
+     return base + (size_t) size_k * sizeof(half);
+ }
+ 
+@@ -921,9 +967,15 @@ void exl3_gemv_dot_kernel_splitk
+     void* __restrict__ C,
+     const int size_k,
+     const int size_n,
+-    const int core
++    const int core,
++    const int tpb,            // unused (grid is one tile per block); mirrors exl3_gemv_dot_kernel
++    const int kb_begin,       // unused
++    const int kb_end,         // unused
++    float* __restrict__ acc_buf,  // unused
++    const int kslab_flags     // unused
+ )
+ {
++    (void) tpb; (void) kb_begin; (void) kb_end; (void) acc_buf; (void) kslab_flags;
+     const int warp_id = threadIdx.x / 32;
+     const int lane = threadIdx.x % 32;
+ 
+@@ -933,9 +985,9 @@ void exl3_gemv_dot_kernel_splitk
+ 
+     extern __shared__ char shared_mem[];
+     constexpr int SH_STRIDE = EXL3_GEMV_SH_STRIDE;
+-    half* sh_b_dq = (half*) shared_mem;
++    half* sh_b_dq = (half*) shared_mem;                                   // LDS core only
+     uint16_t* sh_b_quant = (uint16_t*) (sh_b_dq + WARPS_PER_BLOCK * 16 * SH_STRIDE);
+-    float* sh_red = (float*) (sh_b_quant + WARPS_PER_BLOCK * EXL3_GEMV_SH_QUANT_U16);
++    float* sh_red = (float*) (shared_mem + exl3_gemv_smem_bytes_lds_b(core, WARPS_PER_BLOCK));
+     half* my_sh_b = sh_b_dq + warp_id * 16 * SH_STRIDE;
+     uint16_t* my_sh_b_quant = sh_b_quant + warp_id * EXL3_GEMV_SH_QUANT_U16;
+ 
+diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_rdna.cu b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_rdna.cu
+index 6bf605e7..3f650e5a 100644
+--- a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_rdna.cu
++++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_rdna.cu
+@@ -132,6 +132,70 @@ int exl3_gemv_tiles_tpb(int core, int device, int n_tiles, int bszm, int warps)
+     return waves_t2 >= 1024L * sms / 20 ? 2 : 1;
+ }
+ 
++// N-tiles per warp for the single-warp dot kernel: 2 (32 outputs per wave via
++// exl3_gemv_dot_tile_tiles<T = 2>) while the halved grid still fills a block,
++// else 1. TILES core only -- the DIRECT/LDS cores have no multi-tile routine,
++// so their grid stays one tile per warp. EXL3_GEMV_SINGLE_T=1|2 pins either
++// (the A/B switch); re-read per call, baked at graph capture like the rest.
++static int exl3_gemv_single_t(int core, int n_tiles, int warps)
++{
++    if (core != EXL3_GEMV_CORE_TILES) return 1;
++    const char* env = std::getenv("EXL3_GEMV_SINGLE_T");
++    if (env) return atoi(env) >= 2 ? 2 : 1;
++    return n_tiles >= 2 * warps ? 2 : 1;
++}
++
++// K-slabbing for very large single-warp matrices (e.g. lm_head at K = 8,
++// N = 248320 -> 606 MiB): on RDNA4 the L2 TLB reach clips right above 600 MiB,
++// causing a sudden ~12% bandwidth cliff (620 -> 548 GB/s). Splitting the
++// contiguous K dimension into <= 512 MiB slabs and chaining an exact fp32
++// partial accumulator keeps every pass inside TLB reach at full HBM speed.
++// EXL3_GEMV_KSLAB_MB=0 disables; a positive value sets both the trigger and
++// slab target in MiB; unset triggers above 600 MiB with <= 512 MiB slabs.
++static int exl3_gemv_kslab_count(size_t w_bytes, int k_blocks)
++{
++    if (k_blocks <= 1) return 1;
++    const char* env = std::getenv("EXL3_GEMV_KSLAB_MB");
++    size_t trigger_bytes = (size_t) 600 * 1024 * 1024;
++    size_t slab_bytes    = (size_t) 512 * 1024 * 1024;
++    if (env)
++    {
++        long mb = atol(env);
++        if (mb <= 0L) return 1;
++        trigger_bytes = slab_bytes = (size_t) mb * 1024 * 1024;
++    }
++    if (w_bytes <= trigger_bytes) return 1;
++    int n = (int) ((w_bytes + slab_bytes - 1) / slab_bytes);
++    if (n < 2) n = 2;
++    if (n > k_blocks) n = k_blocks;
++    return n;
++}
++
++static float* exl3_gemv_kslab_acc_buf(int size_n)
++{
++    int dev = 0;
++    if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64) return nullptr;
++    static std::mutex mu;
++    static float* ptrs[64] = {};
++    static int caps[64] = {};
++    std::lock_guard<std::mutex> lk(mu);
++    if (caps[dev] < size_n)
++    {
++        if (ptrs[dev]) (void) hipFree(ptrs[dev]);
++        float* p = nullptr;
++        if (hipMalloc(&p, (size_t) size_n * sizeof(float)) != hipSuccess)
++        {
++            (void) hipGetLastError();
++            ptrs[dev] = nullptr;
++            caps[dev] = 0;
++            return nullptr;
++        }
++        ptrs[dev] = p;
++        caps[dev] = size_n;
++    }
++    return ptrs[dev];
++}
++
+ // -----------------------------------------------------------------------------
+ // Eligibility
+ // -----------------------------------------------------------------------------
+@@ -256,32 +320,61 @@ static void exl3_gemv_rdna_launch
+     // everywhere (A/B switch).
+     bool splitk = exl3_gemv_splitk_enabled() && n_tiles <= EXL3_GEMV_SPLITK_MAX_TILES;
+ 
++    const int lds_core = exl3_gemv_core_mode();
++
+     int warps_per_block = exl3_gemv_rdna_warps(n_tiles, k_blocks);
+     int num_blocks = (n_tiles + warps_per_block - 1) / warps_per_block;
+ 
+-    // Single source for the LDS figure -- see exl3_gemv_kernel_rdna.cuh
+-    size_t shared_mem_size = exl3_gemv_smem_bytes(warps_per_block);
++    // Single source for the LDS figure -- see exl3_gemv_kernel_rdna.cuh.
++    // Non-LDS cores stage nothing per warp, so they reserve nothing.
++    size_t shared_mem_size = exl3_gemv_smem_bytes_lds_b(lds_core, warps_per_block);
++
++    // Single-warp T = 2 (TILES core): two adjacent N-tiles per wave, so the
++    // grid covers tile PAIRS; the last pair of an odd tile count falls back
++    // to the one-tile form in the kernel.
++    int single_t = 1;
+ 
+     if (splitk)
+     {
+         warps_per_block = exl3_gemv_splitk_warps(k_blocks, n_tiles, 1);
+         num_blocks = n_tiles;
+-        shared_mem_size = exl3_gemv_smem_bytes_splitk(warps_per_block);
++        shared_mem_size = exl3_gemv_smem_bytes_splitk(lds_core, warps_per_block);
++    }
++    else if ((single_t = exl3_gemv_single_t(lds_core, n_tiles, warps_per_block)) >= 2)
++    {
++        const int n_pairs = (n_tiles + 1) / 2;
++        warps_per_block = exl3_gemv_rdna_warps(n_pairs, k_blocks);
++        num_blocks = (n_pairs + warps_per_block - 1) / warps_per_block;
++        shared_mem_size = exl3_gemv_smem_bytes_lds_b(lds_core, warps_per_block);
+     }
+ 
+-    const int lds_core = exl3_gemv_core_mode();
++    int n_kslabs = 1;
++    float* kslab_acc = nullptr;
++    if (!splitk)
++    {
++        const size_t w_bytes = ((size_t) size_k * (size_t) size_n * (size_t) bits) >> 3;
++        n_kslabs = exl3_gemv_kslab_count(w_bytes, k_blocks);
++        if (n_kslabs > 1 && !c_fp32)
++        {
++            kslab_acc = exl3_gemv_kslab_acc_buf(size_n);
++            if (!kslab_acc) n_kslabs = 1;
++        }
++    }
++    const int kb_step = (k_blocks + n_kslabs - 1) / n_kslabs;
+ 
+     #define LAUNCH_GEMV_WAVES_K(bits_val, codebook, warps, kernel_name) \
+         if (c_fp32) { \
+             hipLaunchKernelGGL( \
+                 (kernel_name<bits_val, true, codebook, warps>), \
+                 dim3(num_blocks), dim3(warps * 32), shared_mem_size, stream, \
+-                gemv_input, B_ptr, C_ptr, size_k, size_n, lds_core); \
++                gemv_input, B_ptr, C_ptr, size_k, size_n, lds_core, single_t, \
++                kb_begin, kb_end, kslab_acc, kslab_flags); \
+         } else { \
+             hipLaunchKernelGGL( \
+                 (kernel_name<bits_val, false, codebook, warps>), \
+                 dim3(num_blocks), dim3(warps * 32), shared_mem_size, stream, \
+-                gemv_input, B_ptr, C_ptr, size_k, size_n, lds_core); \
++                gemv_input, B_ptr, C_ptr, size_k, size_n, lds_core, single_t, \
++                kb_begin, kb_end, kslab_acc, kslab_flags); \
+         }
+ 
+     #define LAUNCH_GEMV_WAVES(bits_val, codebook, warps) \
+@@ -305,15 +398,22 @@ static void exl3_gemv_rdna_launch
+             case 2: LAUNCH_GEMV_CB(bits_val, 2); break; \
+         }
+ 
+-    switch (bits) {
+-        case 1: LAUNCH_GEMV(1); break;
+-        case 2: LAUNCH_GEMV(2); break;
+-        case 3: LAUNCH_GEMV(3); break;
+-        case 4: LAUNCH_GEMV(4); break;
+-        case 5: LAUNCH_GEMV(5); break;
+-        case 6: LAUNCH_GEMV(6); break;
+-        case 7: LAUNCH_GEMV(7); break;
+-        case 8: LAUNCH_GEMV(8); break;
++    for (int ks = 0; ks < n_kslabs; ++ks)
++    {
++        const int kb_begin = ks * kb_step;
++        const int kb_end = (kb_begin + kb_step < k_blocks) ? (kb_begin + kb_step) : k_blocks;
++        if (kb_begin >= kb_end) break;
++        const int kslab_flags = (ks > 0 ? 1 : 0) | ((kb_end < k_blocks) ? 2 : 0);
++        switch (bits) {
++            case 1: LAUNCH_GEMV(1); break;
++            case 2: LAUNCH_GEMV(2); break;
++            case 3: LAUNCH_GEMV(3); break;
++            case 4: LAUNCH_GEMV(4); break;
++            case 5: LAUNCH_GEMV(5); break;
++            case 6: LAUNCH_GEMV(6); break;
++            case 7: LAUNCH_GEMV(7); break;
++            case 8: LAUNCH_GEMV(8); break;
++        }
+     }
+ 
+     #undef LAUNCH_GEMV
+@@ -621,9 +721,9 @@ void exl3_gemv_graph_dot_kernel
+ 
+     extern __shared__ char shared_mem[];
+     constexpr int SH_STRIDE = EXL3_GEMV_SH_STRIDE;
+-    half* sh_b_dq = (half*) shared_mem;
++    half* sh_b_dq = (half*) shared_mem;                                   // LDS core only
+     uint16_t* sh_b_quant = (uint16_t*) (sh_b_dq + WARPS_PER_BLOCK * 16 * SH_STRIDE);
+-    half* sh_a = (half*) (sh_b_quant + WARPS_PER_BLOCK * EXL3_GEMV_SH_QUANT_U16);
++    half* sh_a = (half*) (shared_mem + exl3_gemv_smem_bytes_lds_b(core, WARPS_PER_BLOCK));
+     half* my_sh_b = sh_b_dq + warp_id * 16 * SH_STRIDE;
+     uint16_t* my_sh_b_quant = sh_b_quant + warp_id * EXL3_GEMV_SH_QUANT_U16;
+ 
+@@ -688,9 +788,9 @@ void exl3_gemv_graph_dot_kernel_splitk
+ 
+     extern __shared__ char shared_mem[];
+     constexpr int SH_STRIDE = EXL3_GEMV_SH_STRIDE;
+-    half* sh_b_dq = (half*) shared_mem;
++    half* sh_b_dq = (half*) shared_mem;                                   // LDS core only
+     uint16_t* sh_b_quant = (uint16_t*) (sh_b_dq + WARPS_PER_BLOCK * 16 * SH_STRIDE);
+-    float* sh_red = (float*) (sh_b_quant + WARPS_PER_BLOCK * EXL3_GEMV_SH_QUANT_U16);
++    float* sh_red = (float*) (shared_mem + exl3_gemv_smem_bytes_lds_b(core, WARPS_PER_BLOCK));
+     half* sh_a = (half*) (sh_red + WARPS_PER_BLOCK * 16 * EXL3_GEMV_TILES_TMAX);
+     half* my_sh_b = sh_b_dq + warp_id * 16 * SH_STRIDE;
+     uint16_t* my_sh_b_quant = sh_b_quant + warp_id * EXL3_GEMV_SH_QUANT_U16;
+@@ -823,9 +923,8 @@ bool exl3_gemv_graph_try_launch
+             warps_per_block = exl3_gemv_splitk_warps(k_blocks, n_tiles, 1);
+             num_blocks = n_tiles;
+         }
+-        size_t smem = exl3_gemv_smem_bytes_fused(warps_per_block, splitk, size_k);
+-
+         const int lds_core = exl3_gemv_core_mode();
++        size_t smem = exl3_gemv_smem_bytes_fused(lds_core, warps_per_block, splitk, size_k);
+ 
+         #define LAUNCH_GGEMV_WAVES_K(bits_val, codebook, warps, kernel_name) \
+             if (c_fp32) { \
+diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_tiles_rdna.cuh b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_tiles_rdna.cuh
+index ea1b6f9a..77ac8052 100644
+--- a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_tiles_rdna.cuh
++++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_tiles_rdna.cuh
+@@ -674,8 +674,9 @@ __device__ __forceinline__ void exl3_gemv_dot_tile_tiles
+ //
+ //                       K=1-3   K=4   K=5-6   K=7-8
+ //   split-K, T = 2        U2     U1     U1      U1
+-//   split-K, T = 1        U4     U2     U2      U1     (EXL3_GEMV_TILES_T=1)
+-//   single-warp (head)    U4     U2     U4      U1
++//   split-K, T = 1        U4     U2     U2      U2     (EXL3_GEMV_TILES_T=1)
++//   single-warp (head)    U4     U2     U4      U2     (EXL3_GEMV_SINGLE_T=1)
++//   single-warp, T = 2    U2     U2     U2      U2     (EXL3_GEMV_SINGLE_T=2)
+ //   rows M = 8: U1 (register budget)
+ //
+ // All RDNA3/4 parts take the same values -- they share the wave32 VMEM/VALU
+@@ -702,6 +703,21 @@ __device__ __forceinline__ constexpr int exl3_tiles_u_half_splitk()
+     return EXL3_HALF_U_T1;
+ }
+ 
++// K = 7/8 load-depth overrides (compile time, -D): the high-K entries were
++// pinned at U = 1 back when those bitrates had no compact decoder; with the
++// current decoders U = 2 measures best, but the per-site override keeps the
++// 2-vs-4 sweep on real parts (gfx1201/gfx1200) a rebuild-free decision. The
++// T >= 2 and M >= 8 entries stay conservative (register budget).
++#ifndef EXL3_TILES_U_SPLITK_HIGHK
++#define EXL3_TILES_U_SPLITK_HIGHK 2
++#endif
++#ifndef EXL3_TILES_U_SINGLE_HIGHK
++#define EXL3_TILES_U_SINGLE_HIGHK 2
++#endif
++#ifndef EXL3_TILES_U_SINGLE_T2_HIGHK
++#define EXL3_TILES_U_SINGLE_T2_HIGHK 2
++#endif
++
+ template <int bits, int M, int T>
+ __device__ __forceinline__ constexpr int exl3_tiles_u_splitk()
+ {
+@@ -709,7 +725,7 @@ __device__ __forceinline__ constexpr int exl3_tiles_u_splitk()
+     if constexpr (Exl3Width<bits>::half) return exl3_tiles_u_half_splitk<Exl3Width<bits>::ka, M, T>();
+     if constexpr (M >= 8) return 1;
+     if constexpr (T >= 2) return (bits <= 3) ? 2 : 1;
+-    return (bits <= 3) ? 4 : (bits <= 6 ? 2 : 1);
++    return (bits <= 3) ? 4 : (bits <= 6 ? 2 : EXL3_TILES_U_SPLITK_HIGHK);
+ #endif
+ }
+ 
+@@ -717,5 +733,16 @@ template <int bits>
+ __device__ __forceinline__ constexpr int exl3_tiles_u_single()
+ {
+     if constexpr (Exl3Width<bits>::half) return 4;
+-    return (bits <= 3) ? 4 : (bits == 4 ? 2 : (bits <= 6 ? 4 : 1));
++    return (bits <= 3) ? 4 : (bits == 4 ? 2 : (bits <= 6 ? 4 : EXL3_TILES_U_SINGLE_HIGHK));
++}
++
++// Two adjacent N-tiles per wave in the single-warp kernel (tpb = 2): every
++// lane carries T * R raw dwords per k-tile on top of the U-deep load window,
++// so the table flattens at 2. At R = 8 (bits = 7) U = 2, T = 2 is 32 raw
++// VGPRs; drop EXL3_TILES_U_SINGLE_T2_HIGHK to 1 if a part spills.
++template <int bits>
++__device__ __forceinline__ constexpr int exl3_tiles_u_single_t2()
++{
++    if constexpr (Exl3Width<bits>::half) return 2;
++    return (bits <= 6) ? 2 : EXL3_TILES_U_SINGLE_T2_HIGHK;
+ }
+diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_mgemv_rdna.cu b/exllamav3/exllamav3_ext/rocm/quant/exl3_mgemv_rdna.cu
+index 3d45ada6..ae1be50f 100644
+--- a/exllamav3/exllamav3_ext/rocm/quant/exl3_mgemv_rdna.cu
++++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_mgemv_rdna.cu
+@@ -287,12 +287,14 @@ void exl3_mgemv_dot_kernel
+     int mat_index = exl3_mgemv_mat_index(indices, j, bszm, min_index, max_index, &orig_pos);
+     if (mat_index < 0) return;   // block-uniform
+ 
+-    // Dynamic shared memory -- the single-matrix carve, then the rotated input
++    // Dynamic shared memory -- the single-matrix carve, then the rotated
++    // input. The B staging exists only for the LDS core (offsets and host
++    // sizes both go through exl3_gemv_smem_bytes_lds_b).
+     extern __shared__ char shared_mem[];
+     constexpr int SH_STRIDE = EXL3_GEMV_SH_STRIDE;
+-    half* sh_b_dq = (half*) shared_mem;
++    half* sh_b_dq = (half*) shared_mem;                                   // LDS core only
+     uint16_t* sh_b_quant = (uint16_t*) (sh_b_dq + WARPS_PER_BLOCK * 16 * SH_STRIDE);
+-    half* sh_a = (half*) (sh_b_quant + WARPS_PER_BLOCK * EXL3_GEMV_SH_QUANT_U16);
++    half* sh_a = (half*) (shared_mem + exl3_gemv_smem_bytes_lds_b(core, WARPS_PER_BLOCK));
+     half* my_sh_b = sh_b_dq + warp_id * 16 * SH_STRIDE;
+     uint16_t* my_sh_b_quant = sh_b_quant + warp_id * EXL3_GEMV_SH_QUANT_U16;
+ 
+@@ -389,9 +391,9 @@ void exl3_mgemv_dot_kernel_splitk
+ 
+     extern __shared__ char shared_mem[];
+     constexpr int SH_STRIDE = EXL3_GEMV_SH_STRIDE;
+-    half* sh_b_dq = (half*) shared_mem;
++    half* sh_b_dq = (half*) shared_mem;                                   // LDS core only
+     uint16_t* sh_b_quant = (uint16_t*) (sh_b_dq + WARPS_PER_BLOCK * 16 * SH_STRIDE);
+-    float* sh_red = (float*) (sh_b_quant + WARPS_PER_BLOCK * EXL3_GEMV_SH_QUANT_U16);
++    float* sh_red = (float*) (shared_mem + exl3_gemv_smem_bytes_lds_b(core, WARPS_PER_BLOCK));
+     half* sh_a = (half*) (sh_red + WARPS_PER_BLOCK * 16 * EXL3_GEMV_TILES_TMAX);
+     half* my_sh_b = sh_b_dq + warp_id * 16 * SH_STRIDE;
+     uint16_t* my_sh_b_quant = sh_b_quant + warp_id * EXL3_GEMV_SH_QUANT_U16;
+@@ -660,7 +662,7 @@ bool exl3_mgemv_try_launch
+ 
+         dim3 grid(splitk ? n_tiles / tpb : CEIL_DIVIDE(n_tiles, warps), bszm);
+         dim3 block(warps * 32);
+-        size_t smem = exl3_gemv_smem_bytes_fused(warps, splitk, size_k);
++        size_t smem = exl3_gemv_smem_bytes_fused(lds_core, warps, splitk, size_k);
+ 
+         #define LAUNCH_MGEMV_FP(bits_val, codebook, warps_val, kernel_name, EXTRA_ARGS) \
+             if (c_fp32) { \
+diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_inner_rdna.cuh b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_inner_rdna.cuh
+index ae07a133..820c9fbb 100644
+--- a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_inner_rdna.cuh
++++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_inner_rdna.cuh
+@@ -40,6 +40,13 @@
+ // Tile slicing (stream-K over tiles_k * tiles_n tiles per block), the fp16 partial
+ // sums through global memory, the lock protocol and the sub_k reduction are the old
+ // inner's: on the same grid the output is bit-identical to EXL3_ROCM_MOE_PIPE=0.
++//
++// OPT instances (EXL3_ROCM_MOE_PIPE_OPT, default on for gfx12, N = 128 only) extend this:
++// row tiles of 80 / 96 / 128 rows so a 65..128-row expert streams B once
++// (quant/exl3_moe_kernel.cuh, TILEBLOCKS_M = 5 / 6 / 8), and double-buffered B staging
++// (BT_SETS_L = 2, 32 KB LDS total on N = 128, still <= 32 KB for two blocks per WGP) so
++// decoding tile s + 1 overlaps loading tile s's WMMA B fragments and drops one wave barrier
++// per k-tile. Both are bit-identical to the plain pipelined instances.
+ // =============================================================================
+ 
+ #include "exl3_gemm_inner_rdna.cuh"
+@@ -108,14 +115,17 @@ constexpr int BT_STRIDE = 16;
+ #define EXL3_MOE_PIPE_AHEAD 0
+ #endif
+ constexpr int BT_SETS = EXL3_MOE_PIPE_AHEAD ? 2 : 1;
++
+ // A chunk rows are TILESIZE_K halves, unpadded; the 16-byte chunks of a row are XOR-
+ // swizzled by row (a_swz) instead, which removes the ds_load_b128 bank conflicts the
+ // padding used to (padding costs more LDS, which decides whether two blocks fit a
+ // WGP).
+ 
+ // LDS needed by moe_gemm_pipe, bytes. The sub_k reduction scratch aliases the B staging
+-// set that is free at a column end, so it adds nothing. Independent of bits.
+-template <int bits, int TILEBLOCKS_M, int TILESIZE_K, int TILESIZE_N>
++// set that is free at a column end, so it adds nothing. Independent of bits. For N = 128
++// OPT instances, BT_SETS_L = 2 adds one 8 KB staging set (24 KB -> 32 KB total), which
++// still fits the 32 KB/block ceiling for two 512-thread blocks per WGP.
++template <int bits, int TILEBLOCKS_M, int TILESIZE_K, int TILESIZE_N, bool OPT = false>
+ constexpr int smem_bytes()
+ {
+     constexpr int TILEBLOCKS_K = TILESIZE_K / 16;
+@@ -124,10 +134,15 @@ constexpr int smem_bytes()
+     constexpr int SH_A_STRIDE = TILESIZE_K;
+     constexpr int AG = PipeAChunk<TILEBLOCKS_M>::AG;
+     constexpr int warps = NUM_WARPS * TILEBLOCKS_K;
+-    return BT_SETS * warps * FN * 16 * BT_STRIDE * 2 + 2 * AG * TILEBLOCKS_M * 16 * SH_A_STRIDE * 2;
++    constexpr int bt_sets = (OPT && TILESIZE_N == 128) ? 2 : BT_SETS;
++    return bt_sets * warps * FN * 16 * BT_STRIDE * 2 + 2 * AG * TILEBLOCKS_M * 16 * SH_A_STRIDE * 2;
+ }
+ 
+-template <int bits, int cb, int TILEBLOCKS_M, int TILESIZE_K, int TILESIZE_N>
++// OPT (EXL3_ROCM_MOE_PIPE_OPT, quant/exl3_moe_kernel.cuh, N = 128 only): enables wide
++// 80 / 96 / 128-row tiles and double-buffered B staging (BT_SETS_L = 2, 32 KB LDS total),
++// hiding the staging -> fragment LDS round trip while staying at two blocks per WGP.
++// Output is bit-identical to the plain pipelined path.
++template <int bits, int cb, int TILEBLOCKS_M, int TILESIZE_K, int TILESIZE_N, bool OPT = false>
+ __device__ __forceinline__
+ void moe_gemm_pipe
+ (
+@@ -143,8 +158,11 @@ void moe_gemm_pipe
+     // The 64-row tile carries 64 accumulator VGPRs: a 2-deep B ring keeps it under the
+     // 192-VGPR budget of two blocks per WGP (B latency is not its limit, WMMA is). The
+     // 48-row tile keeps DB: a 2-deep ring costs it throughput, and at DB = 4 the few
+-    // spills the budget forces land outside the loops (kernel prologue / expert tail)
++    // spills the budget forces land outside the loops (kernel prologue / expert tail).
++    // The OPT row tiles do 80 / 96 / 128 rows (5 / 6 / 8 row blocks, up to 64 accumulator
++    // VGPRs at N = 128 / FN = 1): also hard-capped at DB = 2 by this rule.
+     constexpr int DB = (TILEBLOCKS_M >= 4 && EXL3_MOE_PIPE_DB > 2) ? 2 : EXL3_MOE_PIPE_DB;
++    constexpr int BT_SETS_L = (OPT && TILESIZE_N == 128) ? 2 : BT_SETS;  // staging sets the loop round-trips
+     constexpr int AG = PipeAChunk<TILEBLOCKS_M>::AG;
+ 
+     constexpr int TILEBLOCKS_K = TILESIZE_K / 16;
+@@ -167,12 +185,12 @@ void moe_gemm_pipe
+     static_assert(TILEBLOCKS_K == 1 || 8 * EXL3_GEMM_BASE_THREADS * FN * 4 <= BT_SET * 2,
+                   "sub_k reduction scratch must fit one B staging set");
+     static_assert(DB >= 2, "B ring depth");
+-    static_assert(smem_bytes<bits, TILEBLOCKS_M, TILESIZE_K, TILESIZE_N>() <= SMEM_MAX, "LDS");
++    static_assert(smem_bytes<bits, TILEBLOCKS_M, TILESIZE_K, TILESIZE_N, OPT>() <= SMEM_MAX, "LDS");
+     constexpr bool A_ALL = AG * A_ROWS * A_VEC == THREADS;
+ 
+     extern __shared__ half shared[];
+     half* sh_bt = shared;                            // [2 sets][WARPS][FN][16 n][BT_STRIDE k]
+-    half* sh_a  = sh_bt + BT_SETS * BT_SET;                // [2 bufs][AG][A_ROWS][SH_A_STRIDE]
++    half* sh_a  = sh_bt + BT_SETS_L * BT_SET;              // [2 bufs][AG][A_ROWS][SH_A_STRIDE]
+ 
+     const int t       = threadIdx.x % EXL3_GEMM_BASE_THREADS;
+     const int sub_k   = threadIdx.x / EXL3_GEMM_BASE_THREADS;
+@@ -474,11 +492,11 @@ void moe_gemm_pipe
+     // B ring: tiles 0 .. DB-1 in slots 0 .. DB-1; tile 0 decoded into set 0.
+     // A: chunk 0 staged in buffer 0, chunk 1 in flight.
+     #pragma unroll
+-    for (int s = 0; s < (BT_SETS == 2 ? DB : DB - 1); ++s) fetch_b(rb[s]);
++    for (int s = 0; s < (BT_SETS_L == 2 ? DB : DB - 1); ++s) fetch_b(rb[s]);
+     fetch_a_chunk();
+     store_a_chunk(0);
+     fetch_a_chunk();
+-    if constexpr (BT_SETS == 2) decode_b(rb[0], 0);
++    if constexpr (BT_SETS_L == 2) decode_b(rb[0], 0);
+     clear_frag_c();
+ 
+     // ---- main loop -------------------------------------------------------------
+@@ -508,7 +526,7 @@ void moe_gemm_pipe
+                 fetch_a_chunk();
+             }
+             WmmaFragB frag_b[FN];
+-            if constexpr (BT_SETS == 2)
++            if constexpr (BT_SETS_L == 2)
+             {
+                 wave_lds_sync();
+                 load_b_frags(frag_b, s % 2);
+@@ -527,7 +545,7 @@ void moe_gemm_pipe
+             if (s % AG == AG - 1) a_buf ^= 1;
+             if ((c_k == tiles_k - 1) || (c_j == slice_len - 1)) [[unlikely]]
+             {
+-                reduce(BT_SETS == 2 ? s % 2 : 0);
++                reduce(BT_SETS_L == 2 ? s % 2 : 0);
+                 if (c_j == slice_len - 1) goto done;
+                 c_j++;
+                 if (++c_k == tiles_k) { c_k = 0; c_n++; }
+@@ -544,17 +562,26 @@ void moe_gemm_pipe
+ }
+ 
+ // Dynamic LDS the pipelined kernel is launched with: the largest row tile's need. Kept
+-// <= 32 KB (runtime occupancy: two 512-thread blocks per WGP only at <= 32 KB each)
+-template <int TILESIZE_K, int TILESIZE_N>
++// <= 32 KB (runtime occupancy: two 512-thread blocks per WGP only at <= 32 KB each).
++// The OPT row tiles 5 / 6 / 8 (80 / 96 / 128 rows) do not raise this: their chunk depth
++// drops to AG = 1 (see PipeAChunk), so AG * row blocks stays <= 8 and the A term of the
++// 128-row tile equals the 64-row tile's at AG = 2.
++template <int TILESIZE_K, int TILESIZE_N, bool OPT = false>
+ constexpr int smem_launch_bytes()
+ {
+-    constexpr int a = smem_bytes<2, 1, TILESIZE_K, TILESIZE_N>();
+-    constexpr int b = smem_bytes<2, 2, TILESIZE_K, TILESIZE_N>();
+-    constexpr int c = smem_bytes<2, 3, TILESIZE_K, TILESIZE_N>();
+-    constexpr int d = smem_bytes<2, 4, TILESIZE_K, TILESIZE_N>();
++    constexpr int a = smem_bytes<2, 1, TILESIZE_K, TILESIZE_N, OPT>();
++    constexpr int b = smem_bytes<2, 2, TILESIZE_K, TILESIZE_N, OPT>();
++    constexpr int c = smem_bytes<2, 3, TILESIZE_K, TILESIZE_N, OPT>();
++    constexpr int d = smem_bytes<2, 4, TILESIZE_K, TILESIZE_N, OPT>();
++    constexpr int e = smem_bytes<2, 5, TILESIZE_K, TILESIZE_N, OPT>();
++    constexpr int f = smem_bytes<2, 6, TILESIZE_K, TILESIZE_N, OPT>();
++    constexpr int g = smem_bytes<2, 8, TILESIZE_K, TILESIZE_N, OPT>();
+     constexpr int ab = a > b ? a : b;
+     constexpr int cd = c > d ? c : d;
+-    return ab > cd ? ab : cd;
++    constexpr int ef = e > f ? e : f;
++    constexpr int abcd = ab > cd ? ab : cd;
++    constexpr int efg = ef > g ? ef : g;
++    return abcd > efg ? abcd : efg;
+ }
+ 
+ } // namespace moe_pipe
+diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_pipe_instances_rdna.cuh b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_pipe_instances_rdna.cuh
+index cb209472..7912354c 100644
+--- a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_pipe_instances_rdna.cuh
++++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_pipe_instances_rdna.cuh
+@@ -20,6 +20,24 @@ EXL3_MOE_DECLARE_PIPE_GETTERS(6);
+ EXL3_MOE_DECLARE_PIPE_GETTERS(7);
+ EXL3_MOE_DECLARE_PIPE_GETTERS(8);
+ 
++// OPT pipelined instances (EXL3_ROCM_MOE_PIPE_OPT): wide 80 / 96 / 128-row tiles and double-buffered
++// B staging in 32 KB LDS. N = 128 uniform integer rates only (N = 256 and half-integer rates keep
++// the plain pipe instances)
++#define EXL3_MOE_DECLARE_PIPE_OPT_GETTERS(K) \
++    fp_exl3_moe_kernel exl3_moe_kernel_k##K##_n128_cb1_pipe_opt(); \
++    fp_exl3_moe_kernel exl3_moe_kernel_k##K##_n128_cb2_pipe_opt();
++
++EXL3_MOE_DECLARE_PIPE_OPT_GETTERS(0);
++EXL3_MOE_DECLARE_PIPE_OPT_GETTERS(1);
++EXL3_MOE_DECLARE_PIPE_OPT_GETTERS(2);
++EXL3_MOE_DECLARE_PIPE_OPT_GETTERS(3);
++EXL3_MOE_DECLARE_PIPE_OPT_GETTERS(4);
++EXL3_MOE_DECLARE_PIPE_OPT_GETTERS(5);
++EXL3_MOE_DECLARE_PIPE_OPT_GETTERS(6);
++EXL3_MOE_DECLARE_PIPE_OPT_GETTERS(7);
++EXL3_MOE_DECLARE_PIPE_OPT_GETTERS(8);
++#undef EXL3_MOE_DECLARE_PIPE_OPT_GETTERS
++
+ // Half-integer rates, mul1 only (quant/comp_units/exl3_moe_inst_h*_cb2.cu, ROCm arm): t_bits =
+ // EXL3_HALF_BITS(K), uniform gate / up / down, pipelined mainloop only
+ #define EXL3_MOE_DECLARE_PIPE_GETTERS_H(K) \
+diff --git a/exllamav3/modules/block_sparse_mlp.py b/exllamav3/modules/block_sparse_mlp.py
+index bdff184a..ad92b95d 100644
+--- a/exllamav3/modules/block_sparse_mlp.py
++++ b/exllamav3/modules/block_sparse_mlp.py
+@@ -9,7 +9,10 @@ from ..util.tensor import to2
+ from . import Module, Linear
+ from .multilinear import MultiLinear
+ from ..ext import exllamav3_ext as ext
+-from ..util.backend import MOE_FUSED_ROWS, MOE_BATCH_RECON, MOE_MTILE, DECODE_MAX_BSZ
++from ..util.backend import (
++    MOE_FUSED_ROWS, MOE_BATCH_RECON, MOE_MTILE, DECODE_MAX_BSZ,
++    moe_fused_rows, moe_batch_recon,
++)
+ from dataclasses import dataclass, replace
+ from .mlp import MLP, GatedMLP, capture_out_sensitivity, capture_out_sensitivity_batched, MAX_BSZN
+ from .linear import has_runtime_lora, lora_graphed, lora_epoch
+@@ -884,7 +887,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+             # N = 256 instance for the <= 16-row launch only (it is the faster 16-row tiling)
+             if self.support_fused:
+                 self.mtile_ok = MTILE and bool(self.multi_up.mul1)
+-                self.fused_rows = FUSED_ROWS_WIDE if self.mtile_ok else TEMP_ROWS_FUSED
++                self.fused_rows = FUSED_ROWS_WIDE if self.mtile_ok else moe_fused_rows(device)
+                 R = self.fused_rows
+                 C = ext.exl3_moe_max_concurrency(torch.device(device).index)
+                 self.fused_mode_buffers = FusedBuffers(
+@@ -1033,7 +1036,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+             return None
+         if self.batch_recon is None:
+             ok = (
+-                BATCH_RECON and self.bc is not None and self.support_quant_paths and
++                moe_batch_recon(self.device) and self.bc is not None and self.support_quant_paths and
+                 self.interm_dtype in (torch.half, None, torch.float) and self.multi_up is not None and
+                 self.multi_up.in_features == y.shape[1] and
+                 self.multi_down.out_features == y.shape[1] and
+@@ -2448,12 +2451,13 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+             a, interm = -(-tokens * top_k * s // channels), self.intermediate_size_padded
+         # Whether the batched reconstruct tier will be available is assumed from the tensors
+         # being EXL3 rather than checked (_batch_recon_layer needs the loaded layer)
+-        batched = BATCH_RECON and self.config.stc.has_tensor(f"{self.ups[0].key}.trellis")
++        batched = moe_batch_recon() and self.config.stc.has_tensor(f"{self.ups[0].key}.trellis")
+         recon_dims = (
+             (h, interm) if self.gated else None, (h, interm), (interm, h),
+             self.interm_dtype == torch.float
+         ) if batched else None
+-        f_rows = max(TEMP_ROWS_FUSED, FUSED_ROWS_WIDE) if MOE_MTILE else TEMP_ROWS_FUSED
++        base_rows = moe_fused_rows()
++        f_rows = max(base_rows, FUSED_ROWS_WIDE) if MOE_MTILE else base_rows
+         return sum(self._prefill_bound(tokens, a, interm, recon_dims, fused_rows = f_rows))
+ 
+     def make_tp_allocation(self, options: dict) -> list[TPAllocation]:
+diff --git a/exllamav3/util/backend.py b/exllamav3/util/backend.py
+index 742ec44e..4f874371 100644
+--- a/exllamav3/util/backend.py
++++ b/exllamav3/util/backend.py
+@@ -46,13 +46,41 @@ INT8_GEMV_MODE = int(_env("EXL3_INT8_GEMV", 2, 0))
+ # INT8 tensor-core / WMMA prefill for mul1 tensors (igemm_had.cu on CUDA sm_80+, rocm/igemm_had_rocm.cu on RDNA3/4)
+ INT8_PREFILL_MODE = int(_env("EXL3_INT8_PREFILL", 1, 1))
+ 
+-# Fused MoE prefill kernel: the RDNA kernel (rocm/quant/exl3_moe_inner_rdna.cuh) pipelines and tiles the
+-# rows itself, so it takes experts up to 512 rows and neither the batched reconstruct tier nor the 32 / 64-row
+-# tile instances apply to it
++# Fused MoE prefill kernel: on RDNA3 and earlier the RDNA kernel (rocm/quant/exl3_moe_inner_rdna.cuh)
++# pipelines and tiles rows up to 512 without the batched reconstruct tier. On RDNA4 (gfx12+) and CUDA,
++# handing experts above 128 rows to the batched reconstruct tier (moe_batch_recon.py) is substantially
++# faster (+15-31% prefill on gfx1201) and shrinks the fused-tier scratch buffers by 4x. Per-device
++# helpers avoid initializing CUDA/HIP at import time; the module constants remain for compatibility.
+ MOE_FUSED_ROWS = int(_env("EXL3_MOE_FUSED_ROWS", 128, 512))
+ MOE_BATCH_RECON = _env("EXL3_MOE_BATCH_RECON", 1, 0) != "0"
+ MOE_MTILE = _env("EXL3_MOE_MTILE", 1, 0) != "0"
+ 
++
++def moe_batch_recon(device = None) -> bool:
++    """Whether the batched reconstruct tier handles MoE prefill experts above moe_fused_rows(device).
++    Explicit EXL3_MOE_BATCH_RECON overrides; enabled by default on CUDA and RDNA4 (gfx12+), off on earlier ROCm."""
++    env = os.environ.get("EXL3_MOE_BATCH_RECON")
++    if env is not None:
++        return env != "0"
++    if not ROCM:
++        return True
++    if device is None and not torch.cuda.is_available():
++        return False
++    return gfx_arch(0 if device is None else device).startswith("gfx12")
++
++
++def moe_fused_rows(device = None) -> int:
++    """Fused MoE prefill row cap per expert before handing off to batched/per-expert reconstruct.
++    Explicit EXL3_MOE_FUSED_ROWS overrides; 128 on CUDA and RDNA4 (gfx12+), 512 on earlier ROCm."""
++    env = os.environ.get("EXL3_MOE_FUSED_ROWS")
++    if env is not None:
++        return int(env)
++    if not ROCM:
++        return 128
++    if device is None and not torch.cuda.is_available():
++        return 512
++    return 128 if gfx_arch(0 if device is None else device).startswith("gfx12") else 512
++
+ # CPU MoE handoff (model/moe_cpu_host.py, cpu/moe_handoff.cu): stream memory operations for the flag waits and
+ # writes on CUDA. On ROCm, hipStreamWriteValue64 / hipStreamWaitValue64 do not reliably order the slot copies
+ # against the flags (the worker or the GPU can read data from before the handoff), so ROCm uses the flag

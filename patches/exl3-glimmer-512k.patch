@@ -1,0 +1,84 @@
+--- a/exllamav3/architecture/dflash.py
++++ b/exllamav3/architecture/dflash.py
+@@ -1,5 +1,6 @@
+ from __future__ import annotations
+ from typing_extensions import override
++import os
+ import torch
+ 
+ from ..cache import Cache
+@@ -166,9 +167,28 @@
+     # Projection concatenated states to hidden size, once; or the stacked taps, for per-layer contexts
+     layer_context = getattr(model, "layer_context", None)
+     if layer_context is None:
+-        target_hidden = torch.cat(target_hidden, dim = -1)
+-        target_hidden = model.input_layer.proj.forward(target_hidden, {}, out_dtype = torch.half)
+-        target_hidden = model.input_layer.norm.forward(target_hidden, {}, out_dtype = torch.half)
++        # Long-context prefill: bound the concatenation and fc reconstruction transient by
++        # projecting the taps in row slices. Rows are independent, so the result is unchanged.
++        # EXL3_DFLASH_TAP_SLICE=0 (default) keeps the single batched projection.
++        tap_slice = int(os.environ.get("EXL3_DFLASH_TAP_SLICE", "0") or "0")
++        tap_bsz, tap_seqlen = target_hidden[0].shape[:2]
++        if tap_slice > 0 and tap_seqlen > tap_slice:
++            target_hidden_out = torch.empty(
++                (tap_bsz, tap_seqlen, model.input_layer.hidden_size),
++                dtype = torch.half,
++                device = model.input_layer.device,
++            )
++            for a in range(0, tap_seqlen, tap_slice):
++                b = min(a + tap_slice, tap_seqlen)
++                taps = torch.cat([t[:, a:b] for t in target_hidden], dim = -1)
++                y = model.input_layer.proj.forward(taps, {}, out_dtype = torch.half)
++                y = model.input_layer.norm.forward(y, {}, out_dtype = torch.half)
++                target_hidden_out[:, a:b] = y
++            target_hidden = target_hidden_out
++        else:
++            target_hidden = torch.cat(target_hidden, dim = -1)
++            target_hidden = model.input_layer.proj.forward(target_hidden, {}, out_dtype = torch.half)
++            target_hidden = model.input_layer.norm.forward(target_hidden, {}, out_dtype = torch.half)
+     else:
+         target_hidden = torch.stack(target_hidden, dim = 2)
+ 
+--- a/exllamav3/modules/arch_specific/dflash2.py
++++ b/exllamav3/modules/arch_specific/dflash2.py
+@@ -131,6 +131,9 @@
+ 
+     @override
+     def load(self, device: torch.device, **kwargs):
++        pin_conv = os.environ.get("EXL3_DFLASH2_PIN_CONV", "0") != "0"
++        if pin_conv:
++            self.proj._pin_fp16 = True
+         super().load(device, **kwargs)
+         self.base_kernel = self.config.stc.get_tensor(
+             self.key_base_kernel, self.device, optional = False, allow_bf16 = True
+@@ -141,6 +144,12 @@
+                 f"Expected {self.key_base_kernel} shape {expected_shape}, "
+                 f"got {tuple(self.base_kernel.shape)}"
+             )
++        # Opt-in pinned-host storage for the convolution projections (21 MiB fp16 each, 10 per
++        # drafter): frees ~180 MiB of VRAM net of the shared staging scratch at the cost of one
++        # H2D copy per projection per draft round. LinearFP16.forward stages the weight into a
++        # 32 MiB scratch and runs the same matmul.
++        if pin_conv:
++            self.proj.pin_linears()
+ 
+     @override
+     def unload(self):
+--- a/exllamav3/modules/linear.py
++++ b/exllamav3/modules/linear.py
+@@ -371,9 +371,12 @@
+                     # Scaled loads are rewritten into a new tensor below: keep the raw load out of
+                     # the loader's slab blocks, where the dead copy would otherwise stay resident
+                     rescaled = scale is not None or scale_inv is not None or self.weight_scale != 1.0
+-                    no_defer = rescaled
+-                    weight = self.config.stc.get_tensor(key + ".weight", dev, float2half = True, transpose = self.transposed_load, pad_to = pad2, no_defer = no_defer, arena = not rescaled)
+-                    bias = self.config.stc.get_tensor(key + ".bias", dev, float2half = True, optional = True, pad_to = pad1, no_defer = no_defer, arena = not rescaled)
++                    # Opt-in host-pinning modules (DFlash2 conv projections) load outside the
++                    # deferred arena so freeing the VRAM copy is not held by a slab block
++                    pin_fp16 = getattr(self, "_pin_fp16", False)
++                    no_defer = rescaled or pin_fp16
++                    weight = self.config.stc.get_tensor(key + ".weight", dev, float2half = True, transpose = self.transposed_load, pad_to = pad2, no_defer = no_defer, arena = not (rescaled or pin_fp16))
++                    bias = self.config.stc.get_tensor(key + ".bias", dev, float2half = True, optional = True, pad_to = pad1, no_defer = no_defer, arena = not (rescaled or pin_fp16))
+                 if scale is not None:
+                     weight = self.apply_fp8_scales_(weight, scale)
+                 elif scale_inv is not None:
