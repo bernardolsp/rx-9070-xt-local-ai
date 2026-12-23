@@ -86,3 +86,15 @@ Radiance `v2.12.0–v2.13.0` upstreamed ~70% of the `v2.11.0` Turbo stack (`#151
 | Load / Backed KV | `5.51 s` / `65,536` tok | `4.01 s` / `41,136` tok | **`5.42 s` / `65,648` tok** (`15,959 MiB`) |
 | Short code (`512` tok, greedy) | `225.9 t/s` (`43.4%` acc) | `165.6 t/s` (`30.2%` acc) | **`226.5 t/s`** (`43.4%` acc, bit-identical) |
 | `5.5K` prompt (greedy) | `259.5 t/s` (`51.2%` acc) | `189.7 t/s` (`41.6%` acc) | **`260.1 t/s`** (`51.2%` acc, bit-identical) |
+
+## Breakthrough: `dannybastos` `IQ4R-S-V4` + INT8 `lm_head` (`458K–500K` Full `INT8` KV on 16 GB, 23 December 2026)
+
+Replacing the `22.44 GiB` BF16-head `.rad` with [`dannybastos/Muse-Glimmer-1.5-30B-IQ4R-S-V4-DFlash2-Radiance`](https://huggingface.co/dannybastos/Muse-Glimmer-1.5-30B-IQ4R-S-V4-DFlash2-Radiance) (`muse15-iq4r-s-v4-i8head.rad`, `16.61 GiB`: `IQR-S-V4` `fwht128` trellis + INT8 `lm_head` + U3/U2 DFlash-2) on the exact same `Radiance v2.13.0` + 644-line Turbo binary drops static GPU weights from `14.76 → 12.07 GiB` and opens **`3.18 GiB` VRAM for `~500K` tokens of full `INT8` KV** (`458,752` in production):
+
+| Metric (RX 9070 XT 16 GB, `i8` KV, 15-node tree) | Result |
+|---|---|
+| Load time / Static VRAM / Peak VRAM | **`3.52 s`** / `12.07 GiB` / `16,123 MiB` (`0` swap growth) |
+| `infra-code-v1` (`medium`, 16K cap, `T=0`) | **`100/100`** (`50/50` Coding, `50/50` Infra, `10/10` perfect) in `86.0 s` — **`216.2 decode t/s`** (`341.5` peak SQL) |
+| Fieldpost `120K` (cold prefill `969 t/s`, warm TTFT `0.12 s`) | **`169.5 – 228.1 tok/s`** (`call` `3/3` exact, `receipt` OK) |
+| Fieldpost `245K` (warm TTFT `0.17 s`) | **`138.3 – 160.3 tok/s`** (**`2.3×–2.6×` faster than EXL3 `Q4`**, `call` `3/3` exact) |
+| Fieldpost `350K` (warm TTFT `0.15 s`) | **`130.9 – 142.1 tok/s`** (**`3/3` exact on BOTH `call` and `crosscheck`!**) |

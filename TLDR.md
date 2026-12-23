@@ -7,7 +7,8 @@ Goal: fast, reliable local coding agents on a single 16 GB GPU. One model runs a
 
 | Model & Engine | Effort / Cap | Context | Decode t/s | Prefill t/s | `infra-code-v1` | Notes |
 |---|---|---:|---:|---:|---|---|
-| **Glimmer 1.5 EXL3-KFC `3.35bpw`** (ExLlamaV3) | **`medium`** · `low` | **256K** | **126.8–154.4** (269 peak) | **1,471** (120K) | **100/100 (`medium`, 135.2 s)** | **4/4 exact 120K & 245K Fieldpost** (`16,149 MiB`) |
+| **Glimmer 1.5 `IQ4R-S-V4 i8head`** (Radiance `v2.13.0` Turbo) | **`medium`** · `low` | **458K–500K (`i8`)** | **216.2** (341.5 peak · **131–160 @ 245K–350K**) | **969** (120K · `0.15s` warm) | **100/100 (`medium`, 86.0 s)** | **New default:** `3.5s` load, **350K `3/3` exact**, `12.07 GiB` weights |
+| **Glimmer 1.5 EXL3-KFC `3.35bpw`** (ExLlamaV3) | **`medium`** · `low` | **256K** | **126.8–154.4** (269 peak) | **1,471** (120K) | **100/100 (`medium`, 135.2 s)** | EXL3 fallback (`batch=2`, **4/4 exact 120K & 245K**, Tree-16) |
 | **Glimmer 1.5 Abliterated `3.50bpw-KV8`** (ExLlamaV3) | `low` · `medium` | **256K** | **134.5–152.8** (292 peak) | **1,467** (120K) | **99/100 (`65.5 s` @ `low`)** | Workday **8/8** (`168/168`) · `0/6` refusals |
 | **Glimmer 1.5 IQ4R Turbo** (Radiance, Stock/Uncens.) | **`medium`** · `low` / `4K` | 65K | **206.6–229.7** (435.5 @ 60K) | **1,045–1,123** | **100/100 (`medium`, 83.9 s)** · 99/100 (`43.6 s`) | Fastest 65K interactive; Workday 8/8 in 83.8–85.2 s |
 | **NemoChonk-Nano-95B EXL3 `SC2.60bpw`** (ExLlamaV3) | `low` / `16K` | 128K–256K | **106.7–127.9** (139.6 peak) | **2,321** (39K) | **100/100 (241.7 s)** | **Openbot #1 (76.5/100, 27m 53s)**; 50/50 Infra; 144/144 coding |
