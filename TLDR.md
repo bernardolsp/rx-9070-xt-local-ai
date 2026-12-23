@@ -7,11 +7,11 @@ Goal: fast, reliable local coding agents on a single 16 GB GPU. One model runs a
 
 | Model & Engine | Effort / Cap | Context | Decode t/s | Prefill t/s | `infra-code-v1` | Notes |
 |---|---|---:|---:|---:|---|---|
-| **Glimmer 1.5 `IQ4R-S-V4 i8head`** (Radiance `v2.13.0` Turbo + `i6r`/`i4r`) | **`medium`** · `low` | **655K (`i6r`) · 976K (`i4r`, ~1M)** | **216–266** (341 peak · **81–94 @ 600K–750K!**) | **969** (120K · `0.15–0.39s` warm) | **100/100 (`medium`, 86.0 s)** | **Default + `~1M` profile:** `3.5s` load, **350K `3/3` exact**, `0` swap |
-| **Glimmer 1.5 EXL3-KFC `3.35bpw`** (ExLlamaV3) | **`medium`** · `low` | **256K** | **126.8–154.4** (269 peak) | **1,471** (120K) | **100/100 (`medium`, 135.2 s)** | EXL3 fallback (`batch=2`, **4/4 exact 120K & 245K**, Tree-16) |
+| **Glimmer 1.5 `IQ4R-S-V4 i8head`** (Radiance `v2.13.0` Turbo + `i6r`/`i4r`, **3× parallel**) | **`medium`** · `low` | **624K (`i6r`) · 925K (`i4r`, ~1M)** | **216–266** (**218–286 3-seq** · **81–94 @ 600K–750K!**) | **969** (120K · `0.15–0.39s` warm) | **100/100 (`medium`, 86.0 s)** | **Default + `~1M` profile:** `3.5s` load, **3× parallel**, **350K `3/3` exact**, `0` swap |
+| **NemoChonk-Nano-95B `IQ2R-XL`** (Radiance `v2.13.0` `#1561`/`#1685`) | **`low` / `6K` budget** | **384K (`393K` Full `FP8` KV)** | **127.7** (`122.7–161.9`) | **4,234–4,964** (**`28s` @ 120K**, `2.3×` EXL3) | **100/100** (`10/10` perfect) | **Primary 95B MoE:** `12s` load, **100% `120K`+`245K` exact**, `6.45 GiB` RAM free, `0` swap |
+| **NemoChonk-Nano-95B EXL3 `SC2.60bpw`** (ExLlamaV3 fallback) | `low` / `16K` | 128K–256K (`Q4` KV) | **106.7–127.9** (139.6 peak) | **2,321** (39K) | **100/100 (241.7 s)** | **Openbot #1 (76.5/100, 27m 53s)**; 50/50 Infra; 144/144 coding |
+| **Glimmer 1.5 EXL3-KFC `3.35bpw`** (ExLlamaV3 fallback) | **`medium`** · `low` | **256K** | **126.8–154.4** (269 peak) | **1,471** (120K) | **100/100 (`medium`, 135.2 s)** | EXL3 fallback (`batch=2`, **4/4 exact 120K & 245K**, Tree-16) |
 | **Glimmer 1.5 Abliterated `3.50bpw-KV8`** (ExLlamaV3) | `low` · `medium` | **256K** | **134.5–152.8** (292 peak) | **1,467** (120K) | **99/100 (`65.5 s` @ `low`)** | Workday **8/8** (`168/168`) · `0/6` refusals |
-| **Glimmer 1.5 IQ4R Turbo** (Radiance, Stock/Uncens.) | **`medium`** · `low` / `4K` | 65K | **206.6–229.7** (435.5 @ 60K) | **1,045–1,123** | **100/100 (`medium`, 83.9 s)** · 99/100 (`43.6 s`) | Fastest 65K interactive; Workday 8/8 in 83.8–85.2 s |
-| **NemoChonk-Nano-95B EXL3 `SC2.60bpw`** (ExLlamaV3) | `low` / `16K` | 128K–256K | **106.7–127.9** (139.6 peak) | **2,321** (39K) | **100/100 (241.7 s)** | **Openbot #1 (76.5/100, 27m 53s)**; 50/50 Infra; 144/144 coding |
 | **Qwen4-35B-A3B IQ4R-V4** (Radiance) | `low` / `16K` | 307K–400K | **254.3** (271.5 short) | **8,435** (16K) | **99/100 (96.3 s)** | Openbot 72.5/100 (23m 42s); 400K cold 67.2 s |
 
 ## Preferred setup
@@ -19,14 +19,14 @@ Goal: fast, reliable local coding agents on a single 16 GB GPU. One model runs a
 Based on the [OpenEvals Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard) (`DeepSWE-113` + `Terminal-Bench 2.1` @ `262K`) and our **128K–307K** agentic coding usage, we recommend hotswitching all three top fitting families behind `llama-swap v286`:
 
 ```yaml
-# 1. Default daily driver (256K Q4 KV, ExLlamaV3 RDNA4 + gfx1201 HIP WMMA QAttn patch)
-default_model: Muse-Glimmer-1.5-30B-EXL3-KFC-3.35bpw (+ abliterated mrv777 3.50bpw-KV8)
-default_engine: ExLlamaV3 v1.7.5 + RDNA4 stack + patches/exl3-pr836-gfx12.patch (128/128 parity, +11.9% warm 244K decode)
-default_results: 100/100 infra-code-v1 (medium), 100/100 DevBench incident-warroom (6m 16s), 4/4 exact 120K+245K Fieldpost
+# 1. Default daily driver (624K i6r / 925K i4r, 3x parallel, unified Radiance v2.13.0)
+default_model: dannybastos/Muse-Glimmer-1.5-30B-IQ4R-S-V4-DFlash2-Radiance (i8head, 12.07 GiB static VRAM)
+default_engine: Radiance v2.13.0 + patches/radiance-2.13.0-glimmer-turbo.patch + patches/radiance-2.13.0-glimmer-rotkv.patch
+default_results: 100/100 infra-code-v1 (86.0 s, 216.2 t/s), 218-286 t/s 3-seq parallel, 100% 350K exact, 81-94 t/s @ 600K-750K, 0 swap
 
-# 2. Heavy reasoning, Infra/SRE & UI craft (128K-256K Q4 KV, ExLlamaV3 RDNA4)
-heavy_model: NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw (34.1 GB, 6 Zen 4 AVX-512 VBMI threads, 0 swap)
-heavy_results: Openbot #1 local (76.5/100, 27m 53s), DevBench #1 local blind judge (87-89), 100/100 infra-code-v1, 106.6-127.9 t/s
+# 2. Heavy reasoning, Infra/SRE & UI craft (384K full FP8 KV, unified Radiance v2.13.0)
+heavy_model: danielcherubini/NemoChonk-Nano-95B-A7B-Preview-Radiance (nemochonk-nano-iq2r-xl-mtp.rad, mm-max-patches: 0, CPU_TAIL=0)
+heavy_results: 100/100 infra-code-v1 (thinking-token-budget: 6144), 127.7 decode t/s, 100% 120K+245K Fieldpost (28-29s, 2.3x faster prefill), 0 swap (EXL3 SC2.60bpw kept as Openbot #1 76.5/100 fallback)
 
 # 3. Ultra-long 256K-307K+ context & fastest prefill (Radiance v2.13.0)
 recommended_model: Qwen4-35B-A3B

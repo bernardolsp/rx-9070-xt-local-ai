@@ -17,11 +17,11 @@ hooks:
 
 profiles:
   "interactive":
-    description: "Daily coding on Glimmer 1.5 IQ4R-S-V4 i8head (Radiance v2.13.0 Turbo + i6r 655K KV)"
+    description: "Daily coding on Glimmer 1.5 IQ4R-S-V4 i8head (Radiance v2.13.0 Turbo + i6r 624K KV, 3x parallel)"
     pins:
       "local-default": "glimmer-1.5-30b"
   "glimmer-1m":
-    description: "Near-1M (976K) Glimmer 1.5 IQ4R-S-V4 i8head (Radiance v2.13.0 Turbo + i4r KV)"
+    description: "Near-1M (925K) Glimmer 1.5 IQ4R-S-V4 i8head (Radiance v2.13.0 Turbo + i4r KV, 3x parallel)"
     pins:
       "local-default": "glimmer-1.5-30b-1m"
   "glimmer-exl3":
@@ -29,7 +29,7 @@ profiles:
     pins:
       "local-default": "glimmer-1.5-30b-exl3"
   "deep-moe":
-    description: "95B MoE coding & infra on NemoChonk EXL3 SC2.60bpw (256K)"
+    description: "95B MoE coding & infra on NemoChonk Radiance IQ2R-XL (384K full FP8 KV, 128 t/s, 2.3x faster prefill)"
     pins:
       "local-default": "nemochonk-95b"
   "long-context":
@@ -39,7 +39,7 @@ profiles:
 
 models:
   "glimmer-1.5-30b":
-    name: "Glimmer 1.5 30B IQ4R-S-V4 i8head (655K i6r KV)"
+    name: "Glimmer 1.5 30B IQ4R-S-V4 i8head (624K i6r KV, 3x parallel)"
     cmd: "/path/to/run-glimmer i8head-i6r ${PORT}"
     checkEndpoint: /health
     unloadTimeout: 15
@@ -53,7 +53,7 @@ models:
         max_tokens?: 16384
 
   "glimmer-1.5-30b-1m":
-    name: "Glimmer 1.5 30B IQ4R-S-V4 i8head (976K / ~1M i4r KV)"
+    name: "Glimmer 1.5 30B IQ4R-S-V4 i8head (925K i4r KV, 3x parallel)"
     cmd: "/path/to/run-glimmer i8head-i4r ${PORT}"
     checkEndpoint: /health
     unloadTimeout: 15

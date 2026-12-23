@@ -16,8 +16,8 @@ models:
     model: /path/to/models/muse15-iq4r-s-v4-i8head.rad
     tp: 1
     kv-cache-dtype: i4r
-    max-model-len: 976240
-    max-num-seqs: 1
+    max-model-len: 925296
+    max-num-seqs: 3
     num-speculative-tokens: 15
     max-num-batched-tokens: 64
     embedding-placement: ram

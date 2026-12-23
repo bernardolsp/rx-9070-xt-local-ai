@@ -1,0 +1,56 @@
+# Radiance v2.13.0 (+ PRs #1561 & #1685) recipe for NemoChonk-Nano-95B IQ2R-XL + MTP
+# Fits 16 GB RX 9070 XT + 32 GB DDR5 RAM with 393,328 tokens of FULL FP8 KV and ZERO swap!
+#
+# Model: https://huggingface.co/danielcherubini/NemoChonk-Nano-95B-A7B-Preview-Radiance
+#   File: nemochonk-nano-iq2r-xl-mtp.rad (34.71 GiB on disk; 31.60 GiB loaded with mm-max-patches: 0)
+#   Trunk/attention/shared-expert/lm_head: full INT8 (fwht128); 512 routed experts: u2 tcq=15 trellis
+#
+# Required environment variables:
+#   RADIANCE_HOME=/path/to/radiance_home
+#   ROCR_VISIBLE_DEVICES=0
+#   RADIANCE_CPU_TAIL=0   # GPU PCIe streaming beats 6-core Ryzen 5 7600X CPU tail on tiny u2 experts
+#
+# Measured on 16 GB RX 9070 XT + 32 GB RAM:
+#   - Load: 12-13.5 s | RAM free: 6.45 GiB | Swap growth: 0.0 MiB
+#   - infra-code-v1 (low, thinking-token-budget: 6144): 100/100 (10/10 perfect) @ 127.7 decode t/s
+#   - 120K & 245K Fieldpost: 100% (3/3 + 3/3) exact in 28.25 s / 29.86 s (2.3x faster prefill than EXL3!)
+
+server:
+  host: 127.0.0.1
+  port: 18080
+
+models:
+  nemochonk-95b:
+    model: /path/to/models/nemochonk-nano-iq2r-xl-mtp.rad
+    tp: 1
+    placement: expert_tiered
+    host-pool-mib: 19968
+    host-headroom-mib: 2048
+    kv-cache-dtype: fp8
+    state-cache-dtype: f32
+    embedding-placement: ram
+    mm-max-patches: 0
+    num-speculative-tokens: 3
+    draft-window: fixed
+    draft-coupling: on
+    draft-verify: traversal
+    draft-depth: adaptive
+    draft-depth-max: 3
+    draft-depth-min: 1
+    draft-depth-stop: 0.45
+    draft-depth-load: on
+    draft-suffix: on
+    draft-suffix-max: 5
+    draft-hybrid: off
+    max-model-len: 393216
+    max-num-seqs: 1
+    prefix-resume: nearest
+    checkpoint-inside: auto
+    checkpoint-dtype: bf16
+    checkpoint-slots: 8
+    thinking-token-budget: 6144
+    temp: 1.0
+    top-p: 1.0
+    min-p: 0.005
+    reasoning-effort: low
+    reasoning-effort-map: medium=low,minimal=low,xhigh=max
