@@ -17,7 +17,7 @@ Local coding and DevOps/SRE benchmarks on **one 16 GB Radeon RX 9070 XT (`gfx120
 
 > **Key rule on thinking budgets:** for **Glimmer 1.5**, **`medium` (`strength=32`, no hard cap)** hits **`100/100` in `83.9 s`** (`3.0×` faster than unbounded `high`). For **NemoChonk**, keep `low` + `16K` uncapped (`100/100`, `241.7 s`), or pair `high` with TabbyAPI `reasoning_budget_tokens=6144` + wrap-up (`100/100`, `-20.5%` s). For **Qwen4**, upgrading to **Radiance `v2.13.0`** fixes the `#1573` `high`-effort loop (`220.2 t/s` clean); on older `v2.11.0`, stay on `low` + `16K` (`99/100`, `96.3 s`). See [SAMPLING.md](SAMPLING.md).
 
-Links: [agent TL;DR](TLDR.md), [**reproducible RDNA4 kernel patches**](patches/README.md), [Coding + Infra benchmark](models/infra-code-bench.md), [DevBench interactive ACP workflow](devbench/README.md), [per-model results](models/README.md), [choosing a setup](GUIDE.md), [Openbot results](openbot-eval/README.md), and [benchmark tables](BENCHMARKS.md).
+Links: [agent TL;DR](TLDR.md), [**reproducible RDNA4 kernel patches**](patches/README.md), [**`deep-eng-v1` open-source benchmark**](deep-eng/README.md), [Coding + Infra benchmark](models/infra-code-bench.md), [DevBench interactive ACP workflow](devbench/README.md), [per-model results](models/README.md), [choosing a setup](GUIDE.md), [Openbot results](openbot-eval/README.md), and [benchmark tables](BENCHMARKS.md).
 
 ## Not "Naive Q2" — What Is Actually Quantized Here?
 
@@ -28,7 +28,7 @@ Before jumping into the numbers, a quick clarification on precision because `IQ2
 
 Both run through **full `omp` tool-using agentic benchmarks** below — not cherry-picked `t/s` demos.
 
-## Hard Agentic Benchmark (`deep-eng-v1`): Local 16 GB vs. Cloud Frontier
+## Hard Agentic Benchmark ([`deep-eng-v1`](deep-eng/README.md)): Local 16 GB vs. Cloud Frontier
 
 To test real multi-file debugging beyond saturated single-turn suites, we ran **7 hard systems tasks (`100` pts, `49` hidden adversarial checks)** inside isolated git repos with **full `omp` tools (`read`/`grep`/`edit`/`bash`)** — covering WAL torn-write crash recovery, `go test -race` deadlock/goroutine-leak debugging, MVCC SSI write-skew, two multi-file monorepo incident hunts, a 30-seed Raft §5.4.2 Figure-8 election simulator, and an incremental content-hashed build DAG:
 

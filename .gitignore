@@ -52,3 +52,10 @@
 !/devbench/scripts/*.py
 !/devbench/tests/
 !/devbench/tests/*.py
+!/assets/
+!/assets/*.png
+!/deep-eng/
+!/deep-eng/README.md
+!/deep-eng/deep_eng_bench.py
+!/deep-eng/deep_eng/
+!/deep-eng/deep_eng/*.py
