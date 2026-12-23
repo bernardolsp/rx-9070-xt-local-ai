@@ -88,7 +88,7 @@ cmake -S . -B ../radiance-2.13.0-build -G Ninja \
   -DCMAKE_HIP_COMPILER_ROCM_ROOT=/usr \
   -DCMAKE_HIP_ARCHITECTURES=gfx1201 \
   -DRAD_GPU_TARGETS=gfx1201 \
-  -DRAD_WITH_HIP=ON -DRAD_WITH_FFMPEG=OFF
+  -DRAD_WITH_HIP=ON -DRAD_WITH_FFMPEG=ON
 
 cmake --build ../radiance-2.13.0-build \
   --target radiance libr4d libgeneric museglimmer qwen4exp_fp8 spechub libavx libref -j 8

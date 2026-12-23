@@ -351,7 +351,7 @@ index 0000000..d8e10a9
 +        return "need one discrete gfx1201 with a standalone .rad";
 +    if (!p.meta.arch_id || std::strcmp(p.meta.arch_id, "museglimmer") != 0 ||
 +        p.meta.n_layers != 52 || p.meta.n_embd != 6656 || p.meta.n_vocab != 202048 ||
-+        !draft_arch || !std::strstr(draft_arch, "DFlash2") || c.n_spec <= 0 || c.mm_max_patches != 0)
++        !draft_arch || !std::strstr(draft_arch, "DFlash2") || c.n_spec <= 0)
 +        return "need the text-only Muse Glimmer 30B DFlash2 graph";
 +    if (!c.embedding_placement_given || c.embedding_placement != TablePlacement::Ram)
 +        return "set --embedding-placement ram explicitly";
