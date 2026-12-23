@@ -1,5 +1,7 @@
 # Muse Glimmer 1.5 30B: Radiance IQ4R (Turbo) and Packed Vulkan Q4
 
+> **Update (23 Dec 2026 — `458K` `i8` → `655K` `i6r` → `976K / ~1M` `i4r` full-VRAM on 16 GB!):** Using `dannybastos/Muse-Glimmer-1.5-30B-IQ4R-S-V4-DFlash2-Radiance` (`16.61 GiB`, `12.07 GiB` static VRAM) on unified **Radiance `v2.13.0` + [`radiance-2.13.0-glimmer-turbo.patch` & `radiance-2.13.0-glimmer-rotkv.patch`](../../patches/README.md)** breaks the old 65K ceiling completely (`3.51 s` boot, `0` swap): **`i8` (`458K`)** scored **`100/100` `infra-code-v1` (`216.2 t/s`)**; **`i6r` (`655,408` ctx, default)** matches `i8` needle-for-needle through `350K` (`100%` `3/3` exact) and runs `82–94 t/s` @ `600K`; **`i4r` (`976,240` ctx / `~1M`)** hits `247–266 t/s` short, `100%` `3/3` exact @ `350K`, and **`81.2–93.9 t/s` @ `750,845` live tokens** (`0.39 s` warm TTFT). Below is the original `65K` BF16-head `IQ4R` study for reference.
+
 For focused coding within **65,536 tokens** on a single 16 GB Radeon RX 9070 XT (`gfx1201`), **Muse Glimmer 1.5 30B IQ4R on Radiance** is our strongest interactive coding setup. With our December 21 Turbo patch stack, it finished all eight multi-turn interactive coding requests in **85.17 seconds** at **210.65 decode tokens/s** — matching Qwen4-35B-A3B's wall time (85.6 s) while passing **8/8 requests (168/168 checks)** against Qwen4's **5/8 (159/168)**.
 
 ## Fitting IQ4R + DFlash2 + 65K KV on 16 GB VRAM

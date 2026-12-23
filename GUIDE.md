@@ -29,7 +29,7 @@ We used Radiance at high effort for [Openbot](openbot-eval/README.md#trial-desig
 
 | If you need… | We’d try | Why |
 |---|---|---|
-| Almost any coding session (`0–458K` full `INT8` KV) | [Glimmer 1.5 `IQ4R-S-V4 i8head` on Radiance `v2.13.0` Turbo](models/muse-glimmer-1.5-30b/radiance-iq4r.md) | `3.52 s` load, `100/100` `infra-code` in `86.0 s` (`216.2 t/s`), `131–228 t/s` @ `120K–350K`, `3/3` exact @ `350K`, `0.15 s` warm TTFT. |
+| Almost any coding session (`0–655K` `i6r` · `0–976K` `i4r`) | [Glimmer 1.5 `IQ4R-S-V4 i8head` on Radiance `v2.13.0` Turbo + `rotkv`](models/muse-glimmer-1.5-30b/radiance-iq4r.md) | `3.51 s` load, `100/100` `infra-code` (`216.2 t/s`), `100%` `3/3` exact @ `350K`, `82–94 t/s` @ `600K` (`i6r`) and **`81–94 t/s` @ `750K` (`i4r`, `~1M` max)**, `0` swap. |
 | Quick revisions to one function in chat | Glimmer, low effort | It passed [all three rounds](openbot-eval/DIALOGUE.md) in 13.72 s. Qwen4 on Vulkan at high effort took 22.57 s. |
 | A first patch to review as soon as possible | [Local Glimmer](#first-attempts) | It finished Openbot 7m 30s before Qwen4 on Radiance. Its patch left the owner’s desktop and server out of sync. We haven’t timed the follow-up fixes. |
 | A complete function within a tight output limit | [Glimmer with adaptive drafting](BENCHMARKS.md#python-coding-checks) | At 1,792 tokens per function, Glimmer passed 4/4. Qwen4 on Vulkan passed 2/4 and ran out of space twice. |

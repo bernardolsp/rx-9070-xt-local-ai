@@ -1,6 +1,6 @@
 # Reproducible RDNA4 (`gfx1201`) Kernel Patches
 
-Verified kernel patches for **AMD Radeon RX 9070 XT 16 GB (`gfx1201`)** covering our two active local inference engines. Both patches improve **decode throughput and correctness** with **zero VRAM overhead** (max context windows stay unchanged: `256K` for Glimmer EXL3, `65K` for Radiance Glimmer IQ4R, `307K` for Qwen4 Radiance).
+Verified kernel patches for **AMD Radeon RX 9070 XT 16 GB (`gfx1201`)** covering our two active local inference engines — including native `head_dim=128` Hadamard-rotated `i6r` (**`655K`**) and `i4r` (**`976K / ~1M`**) full-VRAM KV cache support for Muse Glimmer 1.5 on Radiance `v2.13.0`, plus `gfx1201` WMMA Q4/Q8/asymmetric KV Flash-Decoding and DFlash-2 Tree-16 for ExLlamaV3.
 
 ---
 
@@ -94,12 +94,27 @@ cmake --build ../radiance-2.13.0-build \
   --target radiance libr4d libgeneric museglimmer qwen4exp_fp8 spechub libavx libref -j 8
 ```
 
-Run Glimmer 65K Turbo with:
+Run Glimmer Turbo with:
 ```sh
 RADIANCE_HOME=../radiance-2.13.0-build/radiance_home \
 RADIANCE_GLIMMER_SELECTOR_GTT=1 GLIMMER_RAD_TREE=1 GLIMMER_RAD_CHAIN=1 \
 ../radiance-2.13.0-build/bin/radiance --config server.yaml
 ```
+
+---
+
+## 2b. Radiance `v2.13.0`: `head_dim=128` Hadamard-Rotated `i6r` (`655K`) & `i4r` (`~1M`) KV for Glimmer 1.5
+
+- **Patch:** [`radiance-2.13.0-glimmer-rotkv.patch`](radiance-2.13.0-glimmer-rotkv.patch) (apply cleanly on top of [`radiance-2.13.0-glimmer-turbo.patch`](radiance-2.13.0-glimmer-turbo.patch))
+- **Model:** `dannybastos/Muse-Glimmer-1.5-30B-IQ4R-S-V4-DFlash2-Radiance` (`muse15-iq4r-s-v4-i8head.rad`, `16.61 GiB`, `12.07 GiB` static VRAM)
+
+### What it changes
+Upstream Radiance `v2.13.0` restricts `i6r` and `i4r` rotated KV to `head_dim=256` models (`qwen4`/`glm5`). This patch adds `0`-spill `gfx1201` `head_dim=128, gqa=16` `i6r` (`4.98 KiB/tok`) and `i4r` (`3.35 KiB/tok`) prefill, decode, and **15-node masked DFlash-2 tree** kernels (`attn_prefill_h128_gqa16_{i6r,i4r}`, `attn_decode_h128_gqa16_{i6r,i4r}`, `attn_tree_decode_h128_gqa16_{i6r,i4r}`) on Glimmer's 13 global layers while keeping all 39 tiny SWA layers (`41.5 MiB` total) at exact `i8`.
+
+### Verified RX 9070 XT 16 GB results (zero swap, `3.51 s` load)
+- **`i6r` (`655,408` tokens backed in `3.11 GiB` VRAM, `15.735 GiB` peak):** `232–253 t/s` short, `175–224 t/s` @ `120K`, `125–168 t/s` @ `245K`, `110–134 t/s` @ `350K` (**`100%` `3/3` exact `call` + `crosscheck`**), `96.5–108.2 t/s` @ `500K`, **`81.9–94.0 t/s` @ `600K`** (`2/3` exact, `0.24 s` warm TTFT).
+- **`i4r` (`976,240` tokens / `~1M` backed in `3.12 GiB` VRAM, `15.744 GiB` peak):** `247–266 t/s` short, **`100%` `3/3` exact @ `350K`** (`116–133 t/s`), `96.6–110.4 t/s` @ `500K`, and **`81.2–93.9 t/s` @ `750,845` live tokens** (`0.39 s` warm TTFT).
+- **Note on SculptAttention (`#1650`):** We rebased and A/B-tested PR `#1650` on this exact stack; while `sculpt: on` cut `+36K` append TTFT by `-20%` (`34.15 → 27.39 s`), it tripped `sculpt auto-off` on 16-row DFlash-2 tree verify (`q_len >= 9`), collapsing decode `152.2 → 3.3 tok/s` (`34.95 → 75.20 s` wall) and costing `145 MiB` KV VRAM. Keep `sculpt` disabled until upstream fixes DFlash-2 tree interaction.
 
 ---
 
