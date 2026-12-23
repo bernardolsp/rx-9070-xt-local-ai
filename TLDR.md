@@ -58,6 +58,13 @@ large_moe_fast_128k: 106.7-127.9 t/s solo (139.6 peak), 2,321 t/s 39K prefill, 1
 large_moe_quality: 144/144 Python coding (61.7 s, 98.3 wall t/s); 100/100 infra-code-v1 (low/16K, 241.7 s, 127.9 decode t/s; 50/50 Infra across all arms)
 ```
 
+## Reasoning Levels & Long-Term Goals
+
+- **Reasoning levels (verified across active models):** `Glimmer` defaults to **`medium`** (`100/100`), with `low` (`99/100`, sub-minute), `high`, and `xhigh` available; `NemoChonk` defaults to **`low`** (`100/100`, `#1` Openbot), with `high` (`100/100`) and `max` available (Mistral's template has no `medium` tier; pair all tiers with a `6K` graceful TabbyAPI wrap-up budget); `Qwen4` defaults to **`low`** (`99/100`), and **`high` is now clean on Radiance `v2.13.0`** (`#1573` fixed, `220.2 t/s`). Never pair `enable_thinking: false` with `reasoning_effort: low`, and never use DRY or presence penalties inside thinking.
+- **Two long-term goals & active watchlist (16 GB VRAM / 32 GB RAM):**
+  1. **Stronger long-context NemoChonk (`128K–256K+`):** waiting on Strata `GSQ-2.75` (`31.71 GiB`) + HIP port of `#11037` (`NCX_IDX_I8=1` INT8 DSA indexer), ExLlamaV3 `#837`/`#816`/`#813`/`#791` (`EXL3_MOE_BATCH_RECON=1` 4× smaller VRAM scratch) + compact lower-KLD `~2.45–2.52 bpw` quants, or a `~30–33 GB` IQR-V4 `.rad` quant for Radiance `#1685`/`#1561`/`#1552`/`#1630`.
+  2. **Super-long-context Glimmer (`512K–1M`):** waiting on split SWA (`Q4`) vs. global (`Q8`) KV precision in ExLlamaV3 (like `llama.cpp` `#35154`), low-KLD `~2.7–3.0 bpw` dynamic/QAD quant + `3.0 bpw` DFlash-2 assistant holding `4/4` recall, ROCm ports of ExLlamaV3 `#821`/`#819`, or a `~11–12 GB` Radiance `.rad` quant + SculptAttention (`#1650`).
+
 ## Full Openbot benchmark (one run per setup, base `001533df`)
 
 | Model | Quant | Engine | Score | Wall t/s | Decode t/s | Time | Output tokens | GPU Wh | Closed phone | Owner desktop | Management API |
