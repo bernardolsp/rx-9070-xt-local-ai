@@ -76,3 +76,13 @@ On the low-effort reasoning/coding set, Glimmer IQ4R generated **43% fewer token
 | PR #35234 (`stripe-rope`) | `q5_0` K / `iq4_nl` V / `f16` | `high` | Fail | Fail | **Pass** | Fail | 3/6 | 16,262 MiB |
 
 The remaining 2/4 label misses confirm an intrinsic dense-attention precision limit among ~20,000 repetitive 5-digit rows. Use [Qwen4 on Radiance](../qwen4-35b-a3b/radiance-iq4r-v4.md) or [NemoChonk EXL3](../nemochonk-nano-95b/exllamav3-rdna4.md) for long sessions, and always back exact ID lookups with a search tool.
+
+## Radiance `v2.13.0` Unified 644-Line Turbo Port (23 December 2026)
+
+Radiance `v2.12.0–v2.13.0` upstreamed ~70% of the `v2.11.0` Turbo stack (`#1517`, `#1565`, `#1490` split-KV prefill, `#1485` fused sandwich norms, `#1481`/`#1486` uncapped AQL chaining, `#1588` `tool_choice`/`parallel_tool_calls`, `#1597` tool headers). Porting only the two remaining local features (`RADIANCE_GLIMMER_SELECTOR_GTT=1` + `GLIMMER_RAD_TREE=1` 15-node masked tree) onto `v2.13.0` yields a single 644-line patch ([`patches/radiance-2.13.0-glimmer-turbo.patch`](../../patches/radiance-2.13.0-glimmer-turbo.patch), build steps in [`patches/README.md`](../../patches/README.md)) that serves both Glimmer 65K Turbo and Qwen4 307K from one binary:
+
+| Metric (`glimmer-draft-only.rad`, RX 9070 XT) | `v2.11.0` Turbo | `v2.13.0` Stock | `v2.13.0` Turbo Port |
+|---|---:|---:|---:|
+| Load / Backed KV | `5.51 s` / `65,536` tok | `4.01 s` / `41,136` tok | **`5.42 s` / `65,648` tok** (`15,959 MiB`) |
+| Short code (`512` tok, greedy) | `225.9 t/s` (`43.4%` acc) | `165.6 t/s` (`30.2%` acc) | **`226.5 t/s`** (`43.4%` acc, bit-identical) |
+| `5.5K` prompt (greedy) | `259.5 t/s` (`51.2%` acc) | `189.7 t/s` (`41.6%` acc) | **`260.1 t/s`** (`51.2%` acc, bit-identical) |

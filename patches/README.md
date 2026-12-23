@@ -1,0 +1,102 @@
+# Reproducible RDNA4 (`gfx1201`) Kernel Patches
+
+Verified kernel patches for **AMD Radeon RX 9070 XT 16 GB (`gfx1201`)** covering our two active local inference engines. Both patches improve **decode throughput and correctness** with **zero VRAM overhead** (max context windows stay unchanged: `256K` for Glimmer EXL3, `65K` for Radiance Glimmer IQ4R, `307K` for Qwen4 Radiance).
+
+---
+
+## 1. ExLlamaV3: Native HIP `gfx1201` WMMA Q4/Q8 KV Flash-Decoding + `q_len=16` DFlash-2
+
+- **Patch:** [`exl3-pr836-gfx12.patch`](exl3-pr836-gfx12.patch)
+- **Base:** ExLlamaV3 `v1.7.5` (`603c31c4`) + [`parth-thakre/exl3-rdna4-recipes`](https://github.com/parth-thakre/exl3-rdna4-recipes) (`b057b79`)
+- **Upstream origin:** Port of [ExLlamaV3 PR `#836`](https://github.com/turboderp-org/exllamav3/pull/836) (`rocm/q_attn_wmma_rdna.{cu,cuh}`, originally `gfx11*`-only and capped at `q_len = 1..8`).
+
+### What it changes
+1. **Native RDNA4 (`gfx1201`) 8-half WMMA (`w32_gfx12`):** Uses `rdna_wmma::frag_c_col(lane, i) = i + 8*half_wave`, which aligns directly with `WmmaFragA`'s `k0 = 8*half_wave` — eliminating all cross-lane `__shfl_xor_sync` and `v_perm_b32` instructions when packing softmax probabilities `P`, and halving `K`-dequant work in `q_len = 1`.
+2. **New `q_attn_wmma_split_qhi_kernel` (`q_len = 9..16`) for DFlash-2 verify:** Muse Glimmer 1.5 with `draft_num_tokens: 15` verifies `q_len = 16` rows per step. Because `WmmaFragA` is only 4 VGPRs on `gfx12`, each warp holds an entire rotated `Q_rot[qi]` (`16 heads × 128 dims`) in 32 VGPRs with zero `sh_Q` LDS footprint, concurrent K+V cooperative loads at `q_len = 16` (`512` threads), a single `1×` pass over Q4/Q8 KV across all 256 `(q_pos, head)` rows, and zero inter-warp output merge (`171` VGPRs, `0` B scratch/spills, `32 KB` LDS, `8` waves/SIMD).
+
+### Verified results on RX 9070 XT (`32Q/2KV × 128`, `Q4` KV)
+- **Parity:** `128/128` PASS vs. Triton (`Q4` & `Q8`, Full & SWA `2048`, `q_len ∈ {1,2,4,5,8,9,12,16}`, gated & ungated at `4K` and `122K`), worst `max_abs = 0.000004` (`0.000000` at `122K` Full).
+- **Kernel speedup:** `5.67×–5.94×` vs. default Triton and **`1.80×–3.83×`** vs. `EXL3_DEC_Q4W=1` (`245K` Full `q=16`: `5,514.5 → 1,880.4 [Q4W] → 972.5 µs`; `245K` Full `q=1`: `613.1 → 747.7 [Q4W] → 195.4 µs`).
+- **End-to-end 256K Glimmer EXL3 (`EXL3-KFC-3.35bpw` + DFlash-2):** **`+2.8%`** short coding (`81.4 → 83.6 t/s`), **`+7.3%`** at `180K` (`65.0 → 69.7 t/s`), **`+11.9%`** warm 512-tok decode at `244K` (`54.1 → 60.6 t/s`) over an already-tuned `EXL3_DEC_Q4W=1` baseline, with `0` VRAM overhead.
+- **Runtime kill-switch:** Set `EXL3_ROCM_HIP_QATTN=0` to fall back to Triton at any time.
+- **Known caveat (NemoChonk `sparse_draft_head`):** NemoChonk 95B uses DSA sparse attention (not dense `h128/gqa16`) so this patch does not speed up NemoChonk; in our container rebuild, NemoChonk's `sparse_draft_head: 65536` startup benchmark faulted inside `libamdhip64.so`, so keep NemoChonk on the unpatched base image and use the patched image for dense-attention models like Glimmer 1.5.
+
+### How to apply & build (Podman / Docker on top of `exl3-rdna4`)
+
+```dockerfile
+FROM localhost/exl3-rdna4:latest AS base
+
+FROM docker.io/rocm/dev-ubuntu-24.04@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054 AS builder
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        patch ninja-build python3.12-dev \
+        hipblas-dev hipblaslt-dev hiprand-dev hipsparse-dev \
+        hipsolver-dev hipfft-dev rocrand-dev rocprim-dev rocthrust-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=base /opt/recipe /opt/recipe
+COPY patches/exl3-pr836-gfx12.patch /tmp/exl3-pr836-gfx12.patch
+RUN bash -lc 'set -euo pipefail \
+    && cd /opt/recipe/exllamav3 \
+    && patch --batch -p1 < /tmp/exl3-pr836-gfx12.patch \
+    && source /opt/recipe/.venv/bin/activate \
+    && source /opt/recipe/setup/rocm.sh && find_rocm \
+    && export CC="$ROCM_CLANG_DIR/clang" CXX="$ROCM_CLANG_DIR/clang++" \
+    && export PYTORCH_ROCM_ARCH=gfx1201 MAX_JOBS=8 \
+    && export CPATH="/opt/recipe/deps/usr/include:/opt/recipe/deps/usr/include/python3.12${CPATH:+:$CPATH}" \
+    && python setup.py build_ext --inplace && rm -rf build'
+
+FROM localhost/exl3-rdna4:latest
+COPY --from=builder /opt/recipe/exllamav3 /opt/recipe/exllamav3
+```
+
+```sh
+podman build -f Containerfile.glimmer-qattn -t localhost/exl3-rdna4:glimmer-qattn .
+```
+
+---
+
+## 2. Radiance `v2.13.0`: Unified 644-Line Glimmer Turbo Port + Qwen4 `#1573` Fix
+
+- **Patch:** [`radiance-2.13.0-glimmer-turbo.patch`](radiance-2.13.0-glimmer-turbo.patch)
+- **Base:** [Radiance `v2.13.0`](https://codeberg.org/StillDeadcode/radiance) (`fdf733d9`)
+
+### What it changes
+Radiance `v2.12.0–v2.13.0` upstreamed ~70% of our older `v2.11.0` Turbo stack (`#1517` op fusions, `#1565` `kChained[]` `h128/gqa16`, `#1490` split-KV prefill, `#1485` fused sandwich norms, `#1481`/`#1486` uncapped AQL chaining, `#1588` Glimmer `tool_choice`/`parallel_tool_calls`, `#1613` `moe_iqr_kernel`, and **`#1573` Qwen4 `high`-effort QSA precision fix**). Only two local features remain out-of-tree — unified in this 644-line patch:
+
+1. **`RADIANCE_GLIMMER_SELECTOR_GTT=1`:** Moves Glimmer's two BF16 DFlash-2 selector codebooks (`206.9 MiB`) into host-mapped RAM alongside the embedding, expanding RX 9070 XT INT8 KV backing from `41,136` to **`65,648` tokens** (full 65K slot).
+2. **`GLIMMER_RAD_TREE=1`:** Adds `attn_tree_decode_h128_gqa16_i8` (`r4dchain_attn_decode<..., WIN=1>` covering both the 13 full and 39 sliding layers) and 15-node masked DFlash-2 tree verification — delivering **`+36.8%` faster decode** over stock `v2.13.0` (`226.5` vs `165.6 t/s` code; `260.1` vs `189.7 t/s` 5.5K prompt, bit-identical greedy hashes).
+
+### Verified Qwen4-35B-A3B gains on the same `v2.13.0` binary (307K, `IQ4R-V4`)
+- **Prose decode (`512` tok):** `154.9 → 206.7 t/s` (**`+33.4%`**)
+- **`26.4K` prompt decode:** `99.1 → 138.6 t/s` (**`+39.9%`**)
+- **Load time:** `11.01 → 9.61 s` (`-1.4 s`)
+- **`reasoning_effort: high`:** `#1573` infinite loop fixed; runs cleanly at **`220.2 t/s`**.
+- **YAML migration note:** `v2.13.0` removed `long-prefill-token-threshold` and `mixed-step-target-ms` from `server.yaml`, and removed the old `RADIANCE_AQL_CHAIN_ROOM` / `RADIANCE_I8_CHAIN_ALL` env vars (now default-on).
+
+### How to apply & build (`gfx1201`, Ubuntu 26.04 / ROCm 7.x)
+
+```sh
+git clone --depth 1 --branch v2.13.0 https://codeberg.org/StillDeadcode/radiance.git radiance-2.13.0-src
+cd radiance-2.13.0-src
+patch --batch -p1 < /path/to/patches/radiance-2.13.0-glimmer-turbo.patch
+
+cmake -S . -B ../radiance-2.13.0-build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DRAD_BUILD_TESTS=OFF \
+  -DCMAKE_CXX_COMPILER=/usr/bin/clang++-21 \
+  -DCMAKE_HIP_COMPILER=/usr/bin/clang++-21 \
+  -DCMAKE_CXX_FLAGS=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/15 \
+  -DCMAKE_HIP_COMPILER_ROCM_ROOT=/usr \
+  -DCMAKE_HIP_ARCHITECTURES=gfx1201 \
+  -DRAD_GPU_TARGETS=gfx1201 \
+  -DRAD_WITH_HIP=ON -DRAD_WITH_FFMPEG=OFF
+
+cmake --build ../radiance-2.13.0-build \
+  --target radiance libr4d libgeneric museglimmer qwen4exp_fp8 spechub libavx libref -j 8
+```
+
+Run Glimmer 65K Turbo with:
+```sh
+RADIANCE_HOME=../radiance-2.13.0-build/radiance_home \
+RADIANCE_GLIMMER_SELECTOR_GTT=1 GLIMMER_RAD_TREE=1 GLIMMER_RAD_CHAIN=1 \
+../radiance-2.13.0-build/bin/radiance --config server.yaml
+```

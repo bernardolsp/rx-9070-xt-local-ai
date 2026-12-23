@@ -14,7 +14,7 @@ Local coding and DevOps/SRE benchmarks on **one 16 GB Radeon RX 9070 XT (`gfx120
 
 > **Key rule on thinking budgets:** for **Glimmer 1.5**, **`medium` (`strength=32`, no hard cap)** hits **`100/100` in `83.9 s`** (`3.0×` faster than unbounded `high`). For **NemoChonk**, keep `low` + `16K` uncapped (`100/100`, `241.7 s`), or pair `high` with TabbyAPI `reasoning_budget_tokens=6144` + wrap-up (`100/100`, `-20.5%` s). For **Qwen4** on Radiance 2.11.0, keep `low` + `16K` (`99/100`, `96.3 s`) — hard caps did not rescue `high` (`78/100`, issue `#1573`). See [SAMPLING.md](SAMPLING.md).
 
-Links: [agent TL;DR](TLDR.md), [Coding + Infra benchmark](models/infra-code-bench.md), [DevBench interactive ACP workflow](devbench/README.md), [per-model results](models/README.md), [choosing a setup](GUIDE.md), [Openbot results](openbot-eval/README.md), and [benchmark tables](BENCHMARKS.md).
+Links: [agent TL;DR](TLDR.md), [**reproducible RDNA4 kernel patches**](patches/README.md), [Coding + Infra benchmark](models/infra-code-bench.md), [DevBench interactive ACP workflow](devbench/README.md), [per-model results](models/README.md), [choosing a setup](GUIDE.md), [Openbot results](openbot-eval/README.md), and [benchmark tables](BENCHMARKS.md).
 
 ## What we prefer
 
@@ -76,6 +76,7 @@ Hardware: Radeon RX 9070 XT (16 GB VRAM), Ryzen 5 7600X, 32 GB DDR5-6000 (two 16
 ## Explore the data
 
 - Quick copy-paste summary for agents: [TLDR.md](TLDR.md).
+- Reproducible RDNA4 (`gfx1201`) kernel patches & build steps (ExLlamaV3 HIP WMMA Q4/Q8 KV Flash-Decoding + `q_len=16` DFlash-2, Radiance `v2.13.0` Glimmer Turbo): [patches/README.md](patches/README.md).
 - Results grouped by model, quantization, and engine: [models/](models/README.md).
 - Request examples and checksums: [SAMPLING.md](SAMPLING.md), [results/models.txt](results/models.txt), and [results/engines.tsv](results/engines.tsv).
 - Interactive multi-ACP full-stack benchmark (`omp` & `opencode` via `llama-swap`): [devbench/README.md](devbench/README.md) and [devbench/runs.csv](devbench/runs.csv).

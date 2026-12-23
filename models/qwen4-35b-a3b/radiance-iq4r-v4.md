@@ -46,3 +46,16 @@ See [BENCHMARKS.md](../../BENCHMARKS.md#qwen4-on-radiance).
 A follow-up at 400K reused 397,312 of 400,073 tokens, started responding in 0.88 s, and decoded at 163.1 tokens/s (stopped at the 512-token limit, ungraded).
 
 All three long lookup answers wrapped JSON in Markdown fences, which broke strict JSON parsing. Always strip fences and back exact lookups with a search tool.
+
+## Upgrade to Radiance `v2.13.0` (23 December 2026)
+
+Upgrading from patched `v2.11.0` to stock [Radiance `v2.13.0`](https://codeberg.org/StillDeadcode/radiance) (`fdf733d9`, build guide in [`patches/README.md`](../../patches/README.md)) drops the old chain-room patch (`#1481`/`#1486` are native), fixes the `#1573` `r4d_attn_qsa_pair_i8` FP16 overflow/RTZ rounding bug that caused `high`-effort loops, and speeds up prose and long-context decode (`#1613` `moe_iqr_kernel`):
+
+| Metric (`qwen4-35b-a3b-iq4r-v4-df2.rad`, 307K, RX 9070 XT) | `v2.11.0` (patched knobs) | `v2.13.0` | Delta |
+|---|---:|---:|---|
+| Load / Peak VRAM | `11.01 s` / `15,966 MiB` | **`9.61 s`** / `15,968 MiB` | **`-1.4 s` load** |
+| Prose decode (`512` tok, greedy) | `154.9 t/s` (`38.1%` acc) | **`206.7 t/s`** (`44.4%` acc) | **`+33.4%`** |
+| `26.4K` prompt decode (greedy) | `99.1 t/s` (`7,633` pp) | **`138.6 t/s`** (`7,299` pp) | **`+39.9%` decode** |
+| `reasoning_effort: high` | Broken (`#1573` loop) | **`220.2 t/s`** (`63.3%` acc, clean) | **`#1573` fixed** |
+
+*Config migration note:* `v2.13.0` removed `long-prefill-token-threshold` and `mixed-step-target-ms` from `server.yaml`.
