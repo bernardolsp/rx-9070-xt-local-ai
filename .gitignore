@@ -13,6 +13,8 @@
 !/patches/
 !/patches/README.md
 !/patches/*.patch
+!/patches/recipes/
+!/patches/recipes/*
 !/verify.py
 !/results/
 !/results/overview.csv

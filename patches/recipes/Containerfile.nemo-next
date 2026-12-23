@@ -1,0 +1,21 @@
+# Native ExLlamaV3 RDNA4 Containerfile for NemoChonk-Nano-95B (gfx1201)
+# Uses parth-thakre/exl3-rdna4-recipes's native setup/build_exllamav3.sh (preserves sparse_draft_head ABI)
+# Adds exl3-nemo-next.patch:
+#   - @LINCOLN-LCL PR #837 (FP16 MoE expert-slot overflow fix)
+#   - @Scorpoon PR #791    (batched MoE reconstruct >128 rows, 4x smaller VRAM scratch)
+#   - @Scorpoon PR #816    (wide 80/96/128-row MoE prefill tiles)
+#   - @Scorpoon PR #813    (faster single-warp lm_head GEMV with K-slabbing)
+#
+# Build from the repo root:
+#   podman build -f patches/recipes/Containerfile.nemo-next -t localhost/exl3-rdna4:nemo-next .
+
+FROM localhost/exl3-rdna4:latest
+
+COPY patches/exl3-nemo-next.patch /tmp/exl3-nemo-next.patch
+
+RUN bash -lc 'set -euo pipefail \
+    && cd /opt/recipe/exllamav3 \
+    && patch --batch -p1 < /tmp/exl3-nemo-next.patch \
+    && cd /opt/recipe \
+    && MAX_JOBS=4 bash setup/build_exllamav3.sh \
+    && rm -f /tmp/exl3-nemo-next.patch'

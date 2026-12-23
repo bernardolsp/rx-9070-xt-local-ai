@@ -78,7 +78,7 @@ Hardware: Radeon RX 9070 XT (16 GB VRAM), Ryzen 5 7600X, 32 GB DDR5-6000 (two 16
 ## Explore the data
 
 - Quick copy-paste summary for agents: [TLDR.md](TLDR.md).
-- Reproducible RDNA4 (`gfx1201`) kernel patches & build steps (ExLlamaV3 HIP WMMA Q4/Q8 KV Flash-Decoding + `q_len=16` DFlash-2, Radiance `v2.13.0` Glimmer Turbo): [patches/README.md](patches/README.md).
+- Reproducible RDNA4 (`gfx1201`) kernel patches, YAML/Containerfile recipes & upstream credits (`655K` `i6r` & `976K / ~1M` `i4r` Glimmer Radiance, ExLlamaV3 `gfx1201` WMMA + Tree-16 + FP64 RoPE, NemoChonk `#837/#791/#816/#813`): [patches/README.md](patches/README.md).
 - Results grouped by model, quantization, and engine: [models/](models/README.md).
 - Request examples and checksums: [SAMPLING.md](SAMPLING.md), [results/models.txt](results/models.txt), and [results/engines.tsv](results/engines.tsv).
 - Interactive multi-ACP full-stack benchmark (`omp` & `opencode` via `llama-swap`): [devbench/README.md](devbench/README.md) and [devbench/runs.csv](devbench/runs.csv).
@@ -88,4 +88,12 @@ Hardware: Radeon RX 9070 XT (16 GB VRAM), Ryzen 5 7600X, 32 GB DDR5-6000 (two 16
 
 Run `python3 verify.py` with Python 3.10 or newer to check tables, scores, and local links using the standard library only.
 
-These results cover December 2026. The public repository holds reviewed measurements and settings only. Raw conversations, generated patches, credentials, host configuration, and internal launchers stay private.
+## Credits & upstream projects
+
+All measurements, patches, and recipes in this repo build on the work of the upstream maintainers, PR contributors, and quantizers:
+
+- **Engines & tooling:** [`StillDeadcode/radiance`](https://codeberg.org/StillDeadcode/radiance), [`turboderp-org/exllamav3`](https://github.com/turboderp-org/exllamav3), [`parth-thakre/exl3-rdna4-recipes`](https://github.com/parth-thakre/exl3-rdna4-recipes), [`theroyallab/tabbyAPI`](https://github.com/theroyallab/tabbyAPI), [`mostlygeek/llama-swap`](https://github.com/mostlygeek/llama-swap), [`Niko1221/Strata`](https://github.com/Niko1221/Strata), [`ggml-org/llama.cpp`](https://github.com/ggml-org/llama.cpp).
+- **Ported / cherry-picked PR authors:** `@lazm0` (ExLlamaV3 `#836`), `@dev-gvs` (ExLlamaV3 `#821`), `@Scorpoon` (ExLlamaV3 `#791`, `#813`, `#816`), `@LINCOLN-LCL` (ExLlamaV3 `#837`).
+- **Quantizers:** [`dannybastos`](https://huggingface.co/dannybastos/Muse-Glimmer-1.5-30B-IQ4R-S-V4-DFlash2-Radiance), [`Danielkgr`](https://huggingface.co/Danielkgr/Muse-Glimmer-1.5-30B-IQ4R-Radiance), [`rkcth`](https://huggingface.co/rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4), [`spiritbuun`](https://huggingface.co/spiritbuun/Muse-Glimmer-1.5-30B-EXL3-KFC-3.35bpw), [`mrv777`](https://huggingface.co/mrv777/Muse-Glimmer-1.5-30B-Abliterated-EXL3-SC-3.50bpw-KV8), [`turboderp`](https://huggingface.co/turboderp), [`aktor-lab`](https://huggingface.co/aktor-lab), and [`Honkware`](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-assistant-exl3-3.0bpw). See [patches/README.md](patches/README.md) for full per-patch attribution.
+
+These results cover December 2026. The public repository holds reviewed measurements and settings only. Raw conversations, credentials, host configuration, and internal launchers stay private.

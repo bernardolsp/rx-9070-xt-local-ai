@@ -1,0 +1,26 @@
+# Radiance v2.13.0 recipe: Qwen4-35B-A3B (307K i8 KV, expert_tiered on 16 GB VRAM + 32 GB RAM)
+# Quant: rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4 (qwen4-35b-a3b-iq4r-v4-df2.rad)
+# Note: v2.13.0 removed legacy long-prefill-token-threshold & mixed-step-target-ms keys and fixes #1573 high effort.
+
+server:
+  host: 127.0.0.1
+  port: 8080
+memory:
+  gpu-headroom-mib: 96
+models:
+  qwen4-35b-a3b:
+    model: /path/to/models/qwen4-35b-a3b-iq4r-v4-df2.rad
+    tp: 1
+    kv-cache-dtype: i8
+    max-model-len: 307200
+    max-num-seqs: 3
+    max-num-batched-tokens: 4096
+    embedding-placement: ram
+    host-pool-mib: 12288
+    checkpoint-slots: 32
+    prefix-cache-mib: 0
+    reasoning-effort: low
+    temp: 1.0
+    top-p: 0.95
+    top-k: 20
+    min-p: 0.0

@@ -1,0 +1,42 @@
+# Multi-stage Containerfile for Glimmer 1.5 EXL3 on AMD RX 9070 XT (gfx1201)
+# Base: built via parth-thakre/exl3-rdna4-recipes (ExLlamaV3 v1.7.5 + 28-commit RDNA4/Zen 5 stack)
+# Adds:
+#   1. exl3-pr836-gfx12.patch       — gfx1201 WMMA Q4/Q8 KV Flash-Decoding + q_len=16 (port of @lazm0 PR #836)
+#   2. exl3-tree16-gfx12.patch      — DFlash-2 Tree-16 on gfx1201 WMMA (port of @dev-gvs PR #821)
+#   3. exl3-glimmer-512k.patch      — Opt-in EXL3_DFLASH_TAP_SLICE / EXL3_DFLASH2_PIN_CONV for 512K fit
+#   4. exl3-rope-asymkv-gfx12.patch — EXL3_ROPE_FP64=1 (3,000x lower error @ 500K) + asymmetric (6,3)/(8,4) WMMA
+#
+# Build from the repo root:
+#   podman build -f patches/recipes/Containerfile.glimmer-qattn -t localhost/exl3-rdna4:glimmer-qattn .
+
+FROM localhost/exl3-rdna4:latest AS base
+
+FROM docker.io/rocm/dev-ubuntu-24.04@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054 AS builder
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        patch ninja-build python3.12-dev \
+        hipblas-dev hipblaslt-dev hiprand-dev hipsparse-dev \
+        hipsolver-dev hipfft-dev rocrand-dev rocprim-dev rocthrust-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=base /opt/recipe /opt/recipe
+COPY patches/exl3-pr836-gfx12.patch /tmp/01-pr836.patch
+COPY patches/exl3-tree16-gfx12.patch /tmp/02-tree16.patch
+COPY patches/exl3-glimmer-512k.patch /tmp/03-512k.patch
+COPY patches/exl3-rope-asymkv-gfx12.patch /tmp/04-rope-asymkv.patch
+
+RUN bash -lc 'set -euo pipefail \
+    && cd /opt/recipe/exllamav3 \
+    && patch --batch -p1 < /tmp/01-pr836.patch \
+    && patch --batch -p1 < /tmp/02-tree16.patch \
+    && patch --batch -p1 < /tmp/03-512k.patch \
+    && patch --batch -p1 < /tmp/04-rope-asymkv.patch \
+    && source /opt/recipe/.venv/bin/activate \
+    && source /opt/recipe/setup/rocm.sh && find_rocm \
+    && export CC="$ROCM_CLANG_DIR/clang" CXX="$ROCM_CLANG_DIR/clang++" \
+    && export PYTORCH_ROCM_ARCH=gfx1201 MAX_JOBS=8 \
+    && export CPATH="/opt/recipe/deps/usr/include:/opt/recipe/deps/usr/include/python3.12${CPATH:+:$CPATH}" \
+    && python setup.py build_ext --inplace && rm -rf build'
+
+FROM localhost/exl3-rdna4:latest
+COPY --from=builder /opt/recipe/exllamav3 /opt/recipe/exllamav3

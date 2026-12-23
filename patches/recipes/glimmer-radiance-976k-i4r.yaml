@@ -1,0 +1,30 @@
+# Radiance v2.13.0 + turbo + rotkv recipe: Muse Glimmer 1.5 30B (976K / ~1M i4r KV on 16 GB RX 9070 XT)
+# Quant: dannybastos/Muse-Glimmer-1.5-30B-IQ4R-S-V4-DFlash2-Radiance (muse15-iq4r-s-v4-i8head.rad)
+# Launch:
+#   RADIANCE_HOME=/path/to/radiance-2.13.0-build/radiance_home \
+#   ROCR_VISIBLE_DEVICES=0 \
+#   RADIANCE_GLIMMER_SELECTOR_GTT=1 GLIMMER_RAD_TREE=1 GLIMMER_RAD_CHAIN=1 \
+#   /path/to/radiance-2.13.0-build/bin/radiance --config glimmer-radiance-976k-i4r.yaml
+
+server:
+  host: 127.0.0.1
+  port: 8080
+memory:
+  gpu-headroom-mib: 96
+models:
+  glimmer-1.5-30b-1m:
+    model: /path/to/models/muse15-iq4r-s-v4-i8head.rad
+    tp: 1
+    kv-cache-dtype: i4r
+    max-model-len: 976240
+    max-num-seqs: 1
+    num-speculative-tokens: 15
+    max-num-batched-tokens: 64
+    embedding-placement: ram
+    mm-max-patches: 0
+    prefix-cache-mib: 0
+    reasoning-effort: medium
+    temp: 1.0
+    top-p: 0.95
+    top-k: 64
+    min-p: 0.0
