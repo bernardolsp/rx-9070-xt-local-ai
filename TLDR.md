@@ -15,10 +15,22 @@ Goal: fast, reliable local coding agents on a single 16 GB GPU. One model runs a
 
 ## Preferred setup
 
+Based on the [OpenEvals Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard) (`DeepSWE-113` + `Terminal-Bench 2.1` @ `262K`) and our **128K–307K** agentic coding usage, we recommend hotswitching all three top fitting families behind `llama-swap v286`:
+
 ```yaml
+# 1. Default daily driver (256K Q4 KV, ExLlamaV3 RDNA4 + gfx1201 HIP WMMA QAttn patch)
+default_model: Muse-Glimmer-1.5-30B-EXL3-KFC-3.35bpw (+ abliterated mrv777 3.50bpw-KV8)
+default_engine: ExLlamaV3 v1.7.5 + RDNA4 stack + patches/exl3-pr836-gfx12.patch (128/128 parity, +11.9% warm 244K decode)
+default_results: 100/100 infra-code-v1 (medium), 100/100 DevBench incident-warroom (6m 16s), 4/4 exact 120K+245K Fieldpost
+
+# 2. Heavy reasoning, Infra/SRE & UI craft (128K-256K Q4 KV, ExLlamaV3 RDNA4)
+heavy_model: NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw (34.1 GB, 6 Zen 4 AVX-512 VBMI threads, 0 swap)
+heavy_results: Openbot #1 local (76.5/100, 27m 53s), DevBench #1 local blind judge (87-89), 100/100 infra-code-v1, 106.6-127.9 t/s
+
+# 3. Ultra-long 256K-307K+ context & fastest prefill (Radiance v2.13.0)
 recommended_model: Qwen4-35B-A3B
-recommended_engine: Radiance 2.11.0 (Linux HIP, RDNA4 gfx1201)
-switches: RADIANCE_AQL_CHAIN_ROOM=0 RADIANCE_I8_CHAIN_ALL=1 (patched build; +15% decode)
+recommended_engine: Radiance v2.13.0 (Linux HIP, RDNA4 gfx1201; +33.4% prose, +39.9% 26K decode, #1573 high fixed)
+switches: none needed on v2.13.0 (chain-room caps removed upstream; drop removed YAML keys long-prefill-token-threshold & mixed-step-target-ms)
 weights: rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4 (qwen4-35b-a3b-iq4r-v4-df2.rad, 43.49 GB)
 draft: bundled DFlash2 (depth 3, 51.03% accepted on Openbot)
 memory: INT8 KV, expert_tiered, 12 GiB host pool, disk n-grams, 32 checkpoints, batch 4096, 256 MiB headroom
@@ -33,9 +45,9 @@ openbot_key_scenario: fail (pinned chat visible, previews leak, desktop/browser 
 cold_lookup_400k_ttft_s: 67.24 (vs Strata 140.97)
 cold_lookup_labels: "250K: 2/3, 300K: 3/3, 400K: 2/3 (all wrapped JSON in Markdown fences)"
 
-# Focused coding workhorse (<=65,536 ctx): beats Qwen4 wall time AND accuracy
+# Optional max-speed short sessions (<=65,536 ctx): shares unified Radiance v2.13.0 binary
 focused_model: Muse-Glimmer-1.5-30B (IQ4R target + U3/U4 DFlash2, host-mapped BF16 selector tables)
-focused_engine: Radiance 2.11.0 Turbo (masked tree + 32-WGP split prefill + PR #1517 + PR #1565 kChained + RADIANCE_AQL_CHAIN_ROOM=0 + PRs #1503/#1532/#1533/#1562/#1497, batch=64)
+focused_engine: Radiance v2.13.0 + patches/radiance-2.13.0-glimmer-turbo.patch (644 lines: selector-gtt + 15-node masked tree, batch=64)
 focused_workday_8_requests: 8/8 (168/168 checks) in 85.17 s at 210.65 decode t/s (Uncensored IQ4R: 8/8 in 83.77 s at 215.80 t/s, 41.22% accept)
 focused_infra_code_v1: 99/100 in 49.0 s stock / 43.6 s uncensored (low/4K); 100/100 in 250.6 s (high/16K)
 focused_60k_cold: 435.5 decode t/s (2.19x baseline 199.2), 1,044.6 prefill t/s (+63.4% vs 639.3), bit-identical tokens
