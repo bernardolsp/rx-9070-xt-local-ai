@@ -13,7 +13,7 @@ All measurements run on one desktop PC with an AMD Radeon RX 9070 XT 16 GB (`gfx
 - Recipes and kernel patches: [patches/README.md](patches/README.md)
 - One-page quick reference: [TLDR.md](TLDR.md)
 - Open-source agentic benchmarks: [deep-eng-v1](deep-eng/README.md) and [deep-eng-v2](deep-eng-v2/README.md)
-- Long-session and interactive evaluations: [Openbot results](openbot-eval/README.md), [DevBench](devbench/README.md), and [infra-code-v1](models/infra-code-bench.md)
+- Long-session and full-stack evaluations: [2-hour full-stack feature eval (`openbot-eval`)](openbot-eval/README.md), [DevBench](devbench/README.md), and [infra-code-v1](models/infra-code-bench.md)
 - Model guides and raw tables: [models/README.md](models/README.md), [GUIDE.md](GUIDE.md), [BENCHMARKS.md](BENCHMARKS.md), and [SAMPLING.md](SAMPLING.md)
 
 ## Measured configurations at a glance
@@ -26,7 +26,7 @@ All three active models run from one patched Radiance `v2.13.0` binary behind `l
 | Muse Glimmer 1.5 30B (`IQ4R-S-V4`, `i4r` KV) | 812K / 925K | 3 | 168 to 271 t/s (286 3-slot) | 92.2 t/s | 969 t/s (120K) | 3.5 s | 100 / 100 / 95 |
 | NemoChonk-Nano 95B (`IQ2R-XL`, `FP8` KV) | 320K / 384K (768K with `kv-streaming`) | 1 | 108 to 128 t/s | 98.3 t/s | 4,234 to 4,964 t/s | 12.0 s | 100 / 97 / 100 |
 | Qwen4-35B-A3B (`IQ4R-V4`, `INT8` KV) | 307K (text-only) | 3 | 222 to 254 t/s | 172 to 207 t/s | 8,435 t/s (16K) | 9.6 s | 99 / not run / not run |
-| NemoChonk-Nano 95B ExLlamaV3 fallback (`SC2.60bpw`, `Q4` KV) | 256K (text-only) | 2 (at 128K) | 107 to 128 t/s | 106.6 t/s (DevBench) | 1,872 to 2,321 t/s | 31 s | 100 / Openbot 76.5 |
+| NemoChonk-Nano 95B ExLlamaV3 fallback (`SC2.60bpw`, `Q4` KV) | 256K (text-only) | 2 (at 128K) | 107 to 128 t/s | 106.6 t/s (DevBench) | 1,872 to 2,321 t/s | 31 s | 100 / Feature eval 76.5 |
 
 ## How the weights and KV cache are quantized
 
@@ -57,7 +57,7 @@ Every local setup on 16 GB of VRAM and 32 GB of RAM comes with hard limits. The 
 - Glimmer recall past 400K tokens: Glimmer 1.5 hits 100% exact multi-needle recall at 350K tokens across `i8`, `i6r`, and `i4r` KV caches, and stays at 2/3 exact recall at 600K (`i6r`). Past 400K to 500K tokens on repetitive history, the 13 global layers dilute attention mass and occasionally swap one distant ID for a neighbor ID. Because those 13 layers use no positional encoding (`NoPE`), higher KV precision (`Q6`/`i8`) and `FP64` RoPE did not remove that ceiling.
 - Glimmer cold prefill speed: Glimmer reads uncached prompts at 969 tok/s (about 4.2 minutes for a cold 245K prompt). Cached follow-up turns stay fast (0.15 s to 0.39 s time to first token). When cold prefill speed matters most, use NemoChonk (4,964 tok/s) or Qwen4 (8,435 tok/s).
 - NemoChonk reasoning loops and concurrency: Without a reasoning cap, NemoChonk `IQ2R-XL` looped inside `<think>` on a unified-diff task and scored 90/100 on `infra-code-v1`. Setting `thinking-token-budget: 6144` resolved that loop and raised the score to 100/100. On Radiance, NemoChonk runs one active request at a time (`max-num-seqs: 1`), and its 2-bit routed experts carry `0.0494` KLD. If you need 2 parallel slots or lower weight KLD (`0.0155`), use the ExLlamaV3 `SC2.60bpw` fallback.
-- Scope limit of `deep-eng-v1` and `deep-eng-v2`: Self-contained repositories of 6 to 16 files with a clear `ISSUE.md` test mathematical and concurrency correctness, not navigation inside 500,000-line legacy codebases. Use our long-session [Openbot results](openbot-eval/README.md) and upcoming Terminal-Bench runs alongside them.
+- Scope limit of `deep-eng-v1` and `deep-eng-v2`: Self-contained repositories of 6 to 16 files with a clear `ISSUE.md` test mathematical and concurrency correctness, not navigation inside 500,000-line legacy codebases. Use our 2-hour [full-stack feature evaluation (`openbot-eval`)](openbot-eval/README.md) and Terminal-Bench runs alongside them.
 - Rejected optimization, SculptAttention (`#1650`): slowed 240K prefill by 15% to 20% and broke incremental prefix reuse.
 - Rejected runtime, `buun-llama-cpp` on HIP: ran NemoChonk `KFC 2.63bpw` at 20 to 29 tok/s, which is 4.5 times slower than ExLlamaV3.
 - Rejected CPU tail on 6-core Ryzen 7600X: decoding 2-bit NemoChonk experts on the CPU slowed generation by 14% compared to PCIe streaming to the GPU.
@@ -79,7 +79,7 @@ Every local setup on 16 GB of VRAM and 32 GB of RAM comes with hard limits. The 
 | [deep-eng/](deep-eng/README.md) | Open-source `deep-eng-v1` benchmark (7 multi-file systems tasks, 49 hidden checks) |
 | [deep-eng-v2/](deep-eng-v2/README.md) | Open-source `deep-eng-v2` benchmark (2 Go 3D graphics engines, VM/GC, LSM-Tree, CRDT, and polyglot monorepo, 55 hidden checks) |
 | [models/](models/README.md) | Per-model measurements, tuning notes, and `infra-code-v1` details |
-| [openbot-eval/](openbot-eval/README.md) | Blind long-session coding agent evaluations, rubric, and depth logs |
+| [openbot-eval/](openbot-eval/README.md) | Two-hour autonomous full-stack feature evaluation (server, desktop, and mobile code in the Openbot app), rubric, and depth logs |
 | [devbench/](devbench/README.md) | Interactive multi-turn full-stack agent benchmark and concurrency runs |
 | [BENCHMARKS.md](BENCHMARKS.md) | Full repair tables and raw session measurements |
 | [GUIDE.md](GUIDE.md) | Hardware-specific setup guidance and reasoning-effort tradeoffs |

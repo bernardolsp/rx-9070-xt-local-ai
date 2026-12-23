@@ -1,4 +1,4 @@
-# Can a coding agent implement “Hide for me” in Openbot?
+# Full-Stack Feature Evaluation: Implementing "Hide for me" in a Multi-User App (`openbot-eval`)
 
 Links: [overview](../README.md), [agent TL;DR](../TLDR.md), [per-model results](../models/README.md), [what broke](#what-broke), [scores](#review-scores), [timings](#speed-and-energy), and [test setup](#trial-design).
 

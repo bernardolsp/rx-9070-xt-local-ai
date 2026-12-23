@@ -10,7 +10,7 @@ Hardware: AMD Radeon RX 9070 XT 16 GB (`gfx1201`), Ryzen 5 7600X (6C/12T), 32 GB
 | Long sessions | Muse Glimmer 1.5 30B (`i4r` KV) | 812K / 925K | 3 | 168 to 271 / 92.2 t/s (286 3-slot) | 969 t/s | 100 / 100 / 95 |
 | Heavy 95B coding | NemoChonk-Nano 95B (`danielcherubini` `IQ2R-XL`, `FP8` KV) | 320K / 384K (768K `kv-streaming`) | 1 | 108 to 128 / 98.3 t/s | 4,964 t/s | 100 / 97 / 100 |
 | Fast cold prefill | Qwen4-35B-A3B (`rkcth` `IQ4R-V4`, `INT8` KV) | 307K | 3 | 222 to 254 / 172 to 207 t/s | 8,435 t/s | 99 / not run / not run |
-| 95B fallback | NemoChonk-Nano 95B (`SC2.60bpw` on ExLlamaV3 RDNA4) | 256K | 2 (128K) | 107 to 128 / 106.6 t/s | 2,321 t/s | 100 / Openbot 76.5 |
+| 95B fallback | NemoChonk-Nano 95B (`SC2.60bpw` on ExLlamaV3 RDNA4) | 256K | 2 (128K) | 107 to 128 / 106.6 t/s | 2,321 t/s | 100 / Feature eval 76.5 |
 
 ## Verified reasoning settings
 
