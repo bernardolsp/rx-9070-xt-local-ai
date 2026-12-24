@@ -20,6 +20,8 @@ Every patch below has a measured baseline and a measured patched run on the same
 
 These two patches apply on top of [Radiance v2.13.0](https://codeberg.org/StillDeadcode/radiance) (`fdf733d9`). They run Muse Glimmer 1.5 30B, NemoChonk-Nano 95B, and Qwen4-35B-A3B from one binary.
 
+> **Access note:** the Radiance repository on Codeberg now requires a Codeberg login. Anonymous page views and `git clone` requests return `404`, and the clone below prompts for credentials. Sign in to Codeberg, or configure a Codeberg personal access token for Git, before you run it. If you cannot sign in, the public fork [`Escaping-the-permenant-underclass/radiance`](https://codeberg.org/Escaping-the-permenant-underclass/radiance) still carries `v2.11.0` and older tags; `v2.13.0` stays in the login-only repository.
+
 1. [`radiance-2.13.0-glimmer-turbo.patch`](radiance-2.13.0-glimmer-turbo.patch) adds two features that were not in upstream `v2.13.0`. First, `RADIANCE_GLIMMER_SELECTOR_GTT=1` moves 206.9 MiB of BF16 selector codebook tables for Glimmer from VRAM to pinned host RAM with byte-exact output. Second, `GLIMMER_RAD_TREE=1` runs a 15-node masked DFlash-2 speculative draft tree (`1 + 10 + 4` nodes, `10` active depth-1 candidates) instead of a linear chain. The patch also relaxes the text-only check in `glimmer_selector.h` so `vision-tower-placement: ram` works on Glimmer.
 2. [`radiance-2.13.0-glimmer-rotkv.patch`](radiance-2.13.0-glimmer-rotkv.patch) adds `head_dim=128`, `gqa=16` Hadamard-rotated KV cache kernels (`i6r` at 4.98 KiB per token and `i4r` at 3.35 KiB per token) for the 13 global attention layers in Glimmer while keeping all 39 sliding-window layers at exact `INT8`. All rotated kernels compile with zero register spills on `gfx1201` and support 3 parallel sequences (`max-num-seqs: 3`).
 
@@ -29,7 +31,7 @@ If you also want faster NemoChonk prefill and RDNA4 `score8` sparse attention, c
 
 If you want RAM-resident vision (`0 B` VRAM) for Glimmer and NemoChonk, install the FFmpeg development headers before you run CMake (`sudo apt install libavformat-dev libavcodec-dev libavutil-dev libswscale-dev`) and pass `-DRAD_WITH_FFMPEG=ON`.
 
-1. Clone Radiance `v2.13.0` and apply both patches.
+1. Clone Radiance `v2.13.0` and apply both patches. Use a logged-in Codeberg session or configured Git credentials; anonymous access returns `404`.
 
 ```sh
 git clone --depth 1 --branch v2.13.0 https://codeberg.org/StillDeadcode/radiance.git radiance-2.13.0-src
@@ -69,6 +71,6 @@ These patches apply on top of ExLlamaV3 `v1.7.5` (`603c31c4`) and [`parth-thakre
 
 These patches and configurations build on work from the following projects and authors.
 
-- Engines and proxies: [`StillDeadcode/radiance`](https://codeberg.org/StillDeadcode/radiance) (Radiance), [`turboderp-org/exllamav3`](https://github.com/turboderp-org/exllamav3) (ExLlamaV3), [`parth-thakre/exl3-rdna4-recipes`](https://github.com/parth-thakre/exl3-rdna4-recipes) (RDNA4 recipes), [`mostlygeek/llama-swap`](https://github.com/mostlygeek/llama-swap) (`llama-swap`), [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (Strata), and [`ggml-org/llama.cpp`](https://github.com/ggml-org/llama.cpp) (`llama.cpp`).
+- Engines and proxies: [`StillDeadcode/radiance`](https://codeberg.org/StillDeadcode/radiance) (Radiance; requires a Codeberg login), [`turboderp-org/exllamav3`](https://github.com/turboderp-org/exllamav3) (ExLlamaV3), [`parth-thakre/exl3-rdna4-recipes`](https://github.com/parth-thakre/exl3-rdna4-recipes) (RDNA4 recipes), [`mostlygeek/llama-swap`](https://github.com/mostlygeek/llama-swap) (`llama-swap`), [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (Strata), and [`ggml-org/llama.cpp`](https://github.com/ggml-org/llama.cpp) (`llama.cpp`).
 - Upstream PR authors whose patches we ported or combined: `@lazm0` (ExLlamaV3 `#836`), `@dev-gvs` (ExLlamaV3 `#821`), `@Scorpoon` (ExLlamaV3 `#791`, `#813`, `#816`), `@LINCOLN-LCL` (ExLlamaV3 `#837`), `@ErikBAndersen` (Radiance `#1552`, `#1561`), and `@StillDeadcode` and Radiance contributors (`#1685`).
 - Quantizers: [`dannybastos`](https://huggingface.co/dannybastos/Muse-Glimmer-1.5-30B-IQ4R-S-V4-DFlash2-Radiance), [`danielcherubini`](https://huggingface.co/danielcherubini/NemoChonk-Nano-95B-A7B-Preview-Radiance), [`rkcth`](https://huggingface.co/rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4), [`Danielkgr`](https://huggingface.co/Danielkgr/Muse-Glimmer-1.5-30B-IQ4R-Radiance), [`spiritbuun`](https://huggingface.co/spiritbuun/Muse-Glimmer-1.5-30B-EXL3-KFC-3.35bpw), [`mrv777`](https://huggingface.co/mrv777/Muse-Glimmer-1.5-30B-EXL3-3.50bpw-KV8-Abliterated), [`Honkware`](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-assistant-exl3-3.0bpw), and [`theroyallab`](https://huggingface.co/theroyallab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed).
