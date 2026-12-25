@@ -11,7 +11,7 @@ All measurements run on one desktop PC with an AMD Radeon RX 9070 XT 16 GB (`gfx
 ## Quick links
 
 - Recipes and kernel patches: [patches/README.md](patches/README.md)
-- Custom 16 GB VRAM + 32 GB RAM quants (how we built them): [patches/custom-quants/README.md](patches/custom-quants/README.md)
+- Custom 16 GB VRAM + 32 GB RAM quants (how we built them + prebuilt Hugging Face `.rad` downloads): [patches/custom-quants/README.md](patches/custom-quants/README.md) · [`Coder393 Calib 16.7 GiB`](https://huggingface.co/eumesmobernas/Muse-Glimmer-1.5-30B-Coder393-IQ4R-S-V4-Calib-Radiance) · [`Breadchonk v3.0 37 GiB`](https://huggingface.co/eumesmobernas/Breadchonk-Nano-95B-v3-DownBoost-37G-Radiance)
 - One-page quick reference: [TLDR.md](TLDR.md)
 - Open-source agentic benchmarks: [deep-eng-v1](deep-eng/README.md) and [deep-eng-v2](deep-eng-v2/README.md)
 - Long-session and full-stack evaluations: [2-hour full-stack feature eval (`openbot-eval`)](openbot-eval/README.md), [DevBench](devbench/README.md), and [infra-code-v1](models/infra-code-bench.md)

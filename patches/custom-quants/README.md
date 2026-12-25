@@ -2,6 +2,10 @@
 
 Most public Radiance `.rad` uploads target 24–32 GB GPUs or 64 GB host RAM, or they skip Hessian calibration to build fast. On a single 16 GB Radeon RX 9070 XT (`gfx1201`) with 32 GB DDR5 RAM, those defaults leave quality and speed on the table.
 
+Prebuilt `.rad` downloads on Hugging Face:
+- **Glimmer 1.5 `Coder393 Calib i8head` (`16.66 GiB`, Apache-2.0):** [`eumesmobernas/Muse-Glimmer-1.5-30B-Coder393-IQ4R-S-V4-Calib-Radiance`](https://huggingface.co/eumesmobernas/Muse-Glimmer-1.5-30B-Coder393-IQ4R-S-V4-Calib-Radiance)
+- **NemoChonk `Breadchonk v3.0 37G` (`37.04 GiB`, Mistral-5 license):** [`eumesmobernas/Breadchonk-Nano-95B-v3-DownBoost-37G-Radiance`](https://huggingface.co/eumesmobernas/Breadchonk-Nano-95B-v3-DownBoost-37G-Radiance)
+
 This folder has the exact recipes, patch, and scripts to reproduce both custom `.rad` builds we run in production:
 
 | Build | Target size & RAM fit | How to build | Measured improvement on RX 9070 XT |
