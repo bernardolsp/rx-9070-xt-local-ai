@@ -1,0 +1,54 @@
+# Radiance v2.13.0 (+ PRs #1561 & #1685) recipe for Breadchonk v3.0 37.04 GiB down-boosted + MTP
+# Fits 16 GB RX 9070 XT + 32 GB DDR5 RAM with 320K full FP8 KV and ZERO swap (4.0 GiB RAM free).
+#
+# Built locally for $0 via patches/custom-quants/build-breadchonk-37g-local.sh:
+#   - 37.04 GiB on disk | 33.93 GiB loaded with mm-max-patches: 0 (0 weights read from disk)
+#   - Breadchonk v3.0 dense INT8 trunk + 16/28 EXPCALIB u3/u4 ffn_down_exps + EXPCALIB gate_up + u2 MTP
+#
+# Limit on 32 GB RAM: keep mm-max-patches: 0 (text-only). Enabling the 3.11 GiB Pixtral vision tower
+# on top of this 37.04 GiB build pushes 32 GB RAM ~1.3 GiB into swap. Use Glimmer 1.5 for vision.
+#
+# Required environment variables:
+#   RADIANCE_HOME=/path/to/radiance_home
+#   ROCR_VISIBLE_DEVICES=0
+#   RADIANCE_CPU_TAIL=0
+
+server:
+  host: 127.0.0.1
+  port: 18080
+
+models:
+  nemochonk-95b:
+    model: /path/to/models/breadchonk-v3-37g-downboost-mtp.rad
+    tp: 1
+    placement: expert_tiered
+    host-pool-mib: 22528
+    host-headroom-mib: 1024
+    kv-cache-dtype: fp8
+    state-cache-dtype: f32
+    embedding-placement: ram
+    mm-max-patches: 0
+    num-speculative-tokens: 3
+    draft-window: fixed
+    draft-coupling: on
+    draft-verify: traversal
+    draft-depth: adaptive
+    draft-depth-max: 3
+    draft-depth-min: 1
+    draft-depth-stop: 0.45
+    draft-depth-load: on
+    draft-suffix: on
+    draft-suffix-max: 5
+    draft-hybrid: off
+    max-model-len: 327680
+    max-num-seqs: 1
+    prefix-resume: nearest
+    checkpoint-inside: auto
+    checkpoint-dtype: bf16
+    checkpoint-slots: 8
+    thinking-token-budget: 6144
+    temp: 1.0
+    top-p: 1.0
+    min-p: 0.005
+    reasoning-effort: low
+    reasoning-effort-map: medium=low,minimal=low,xhigh=max

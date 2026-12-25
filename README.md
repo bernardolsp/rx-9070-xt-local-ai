@@ -11,6 +11,7 @@ All measurements run on one desktop PC with an AMD Radeon RX 9070 XT 16 GB (`gfx
 ## Quick links
 
 - Recipes and kernel patches: [patches/README.md](patches/README.md)
+- Custom 16 GB VRAM + 32 GB RAM quants (how we built them): [patches/custom-quants/README.md](patches/custom-quants/README.md)
 - One-page quick reference: [TLDR.md](TLDR.md)
 - Open-source agentic benchmarks: [deep-eng-v1](deep-eng/README.md) and [deep-eng-v2](deep-eng-v2/README.md)
 - Long-session and full-stack evaluations: [2-hour full-stack feature eval (`openbot-eval`)](openbot-eval/README.md), [DevBench](devbench/README.md), and [infra-code-v1](models/infra-code-bench.md)
@@ -22,18 +23,18 @@ All three active models run from one patched Radiance `v2.13.0` binary behind `l
 
 | Model and quant | Context (with vision / text-only) | Parallel slots | Code decode | Prose decode | Cold prefill | Cold load | Benchmarks (`infra` / `v1` / `v2`) |
 |---|---|---|---|---|---|---|---|
-| Muse Glimmer 1.5 30B (`IQ4R-S-V4`, `i6r` KV) | 548K / 624K | 3 | 189 to 236 t/s (218 to 236 3-slot) | 98.4 t/s | 969 t/s (120K) | 3.5 s | 100 / 100 / 95 |
-| Muse Glimmer 1.5 30B (`IQ4R-S-V4`, `i4r` KV) | 812K / 925K | 3 | 168 to 271 t/s (286 3-slot) | 92.2 t/s | 969 t/s (120K) | 3.5 s | 100 / 100 / 95 |
-| NemoChonk-Nano 95B (`IQ2R-XL`, `FP8` KV) | 320K / 384K (768K with `kv-streaming`) | 1 | 108 to 128 t/s | 98.3 t/s | 4,234 to 4,964 t/s | 12.0 s | 100 / 97 / 100 |
-| Qwen4-35B-A3B (`IQ4R-V4`, `INT8` KV) | 307K (text-only) | 3 | 222 to 254 t/s | 172 to 207 t/s | 8,435 t/s (16K) | 9.6 s | 99 / not run / not run |
+| Muse Glimmer 1.5 30B (`Coder393 Calib i8head`, `i6r` KV) | 512K / 590K | 3 | 185 to 221 t/s (379 peak; 218 to 263 3-slot) | 98.4 t/s | 969 t/s (120K) | 3.5 s | 100 / 100 / 100 |
+| Muse Glimmer 1.5 30B (`Coder393 Calib i8head`, `i4r` KV) | 768K / 890K | 3 | 168 to 271 t/s (286 3-slot) | 92.2 t/s | 969 t/s (120K) | 3.5 s | 100 / 100 / 100 |
+| NemoChonk-Nano 95B (`Breadchonk v3.0 37G`, `FP8` KV) | text-only 320K (`IQ2R-XL` 320K w/ vision) | 1 | 115 to 131 t/s | 98.3 t/s | 4,234 to 4,964 t/s | 12.0 s | 100 / 100 / 100 |
+| Qwen4-35B-A3B (`StillDeadcode 1215`, `INT8` KV) | 307K (text-only) | 3 | 272 to 283 t/s | 172 to 207 t/s | 8,435 t/s (16K) | 9.6 s | 87 (`T=1.0`) / not run / not run |
 | NemoChonk-Nano 95B ExLlamaV3 fallback (`SC2.60bpw`, `Q4` KV) | 256K (text-only) | 2 (at 128K) | 107 to 128 t/s | 106.6 t/s (DevBench) | 1,872 to 2,321 t/s | 31 s | 100 / Feature eval 76.5 |
 
 ## How the weights and KV cache are quantized
 
 Quantization shrinks model weights and key-value (KV) cache tensors so they fit in smaller memory. The file names alone can mislead readers, so the list below states the exact precision of each part.
 
-- Muse Glimmer 1.5 30B (`dannybastos` `i8head`, 16.61 GiB on disk) is a 4-bit quant, not a 2-bit quant. Its 52 transformer layers use `IQ4R-S-V4` (about 4.0 bits per weight). Its output head (`lm_head`) and the KV cache for all 39 sliding-window attention (SWA) layers stay at full `INT8`. Only the 13 global attention layers use our custom Hadamard-rotated 6-bit (`i6r`) or 4-bit (`i4r`) KV cache. Embeddings (2.5 GiB), selector codebooks (207 MiB), and the optional `INT8` vision encoder (1.65 GiB) stay in host RAM.
-- NemoChonk-Nano 95B (`danielcherubini` `IQ2R-XL`, 34.71 GiB on disk) uses asymmetric quantization rather than uniform 2-bit quantization. Every attention projection, sparse indexer, latent layer, shared expert, and `lm_head` stays at full `INT8` (`fwht128`), and the KV cache stays at full `FP8`. Only the 512 routed Mixture-of-Experts (MoE) experts use 2-bit trellis weights (`0.0494` Kullback-Leibler divergence, or KLD, a measure of output drift against full precision). The optional Pixtral vision encoder (3.11 GiB) stays in host RAM.
+- Muse Glimmer 1.5 30B (`Coder393 Calib i8head`, 16.66 GiB on disk; see [patches/custom-quants/README.md](patches/custom-quants/README.md)) builds on the `dannybastos` `i8head` layout using `nerkyor`'s `Coder393-EfficientThink` weights, `gostar77`'s full 7-projection GPTQ Hessians across all 52 layers, and 4-bit keystone `ffn_down` layers (`blk.0, 1, 50, 51`). That lowered held-out perplexity by 1.34% (1.44% on unseen code, 1.13% on WikiText-2), cut `infra-code-v1` tokens by 18.4%, and lifted `deep-eng-v2` from 95/100 to 100/100. Its `lm_head` and all 39 sliding-window KV rings stay at `INT8`; the 13 global layers use rotated `i6r` or `i4r` KV; embeddings (2.5 GiB), selector codebooks (207 MiB), and `INT8` vision (1.65 GiB) stay in RAM.
+- NemoChonk-Nano 95B (`Breadchonk v3.0 37G`, 37.04 GiB on disk, 33.93 GiB loaded text-only) is assembled locally on CPU for `$0` using `rad-convert --reuse`. It combines `chleba`'s `Breadchonk v3.0` dense `INT8` trunk with `danielcherubini`'s `EXPCALIB`-calibrated `u2` `gate_up` experts (`IQ2R-XL`) and `u3`/`u4` `ffn_down` experts (`IQ3R-S`) across 16 of 28 MoE layers (all entry `blk.5–16` and exit `blk.45–66` layers). On identical base weights, it lowered held-out perplexity by 0.33%, lifted `deep-eng-v1` from 97/100 to 100/100, and cut `deep-eng-v1` output tokens by 49.6% (1.82x faster wall time) with 4.0 GiB of RAM free and zero swap. Keep `mm-max-patches: 0` on 32 GB RAM because enabling the 3.11 GiB Pixtral vision tower on this 37.04 GiB build pushes 1.3 GiB into swap.
 
 ## Agentic coding results against cloud models
 
@@ -44,11 +45,15 @@ To test whether these local quants stay accurate on multi-file engineering tasks
 | Model (full `omp` harness) | Hardware | `deep-eng-v1` (7 tasks) | `deep-eng-v2` (6 tasks, 3D + systems) | Combined score | Total wall time | Total turns | Total output tokens |
 |---|---|---:|---:|---:|---:|---:|---:|
 | Gemini 4 Neon (`medium`) | Cloud API | 100 / 100 | 100 / 100 | 200 / 200 | 47.9 m | 125 | 308,251 |
-| NemoChonk-Nano 95B (`low`, `IQ2R-XL`) | Local RX 9070 XT 16 GB | 97 / 100 | 100 / 100 | 197 / 200 | 60.7 m | 218 | 393,001 |
+| Muse Glimmer 1.5 30B (`medium`, `Coder393 Calib`) | Local RX 9070 XT 16 GB | 100 / 100\* | 100 / 100 | 200 / 200 | 24.8 m | 207 | 113,405 |
+| NemoChonk-Nano 95B (`low`, `Breadchonk 37G`) | Local RX 9070 XT 16 GB | 100 / 100 | 100 / 100\* | 200 / 200 | 49.7 m | 205 | 311,071 |
 | DeepSeek v4.1 Flash (`medium`) | Cloud API | 96 / 100 | 100 / 100 | 196 / 200 | 14.9 m | 174 | 329,274 |
-| Muse Glimmer 1.5 30B (`medium`, `IQ4R-S-V4`) | Local RX 9070 XT 16 GB | 100 / 100 | 95 / 100 | 195 / 200 | 17.7 m | 212 | 111,797 |
+| NemoChonk-Nano 95B (`low`, stock `IQ2R-XL`) | Local RX 9070 XT 16 GB | 97 / 100 | 100 / 100 | 197 / 200 | 60.7 m | 218 | 393,001 |
+| Muse Glimmer 1.5 30B (`medium`, old `dannybastos`) | Local RX 9070 XT 16 GB | 100 / 100 | 95 / 100 | 195 / 200 | 17.7 m | 212 | 111,797 |
 
-Two patterns stand out in the data. First, Gemini 4 Neon needed about half as many turns (125 vs. 212 and 218) as both local models to reach the same fixes, which shows stronger first-pass planning. Second, the two local models trade speed for depth: Muse Glimmer 1.5 30B finished 3.4 times faster with 3.5 times fewer output tokens than NemoChonk, while NemoChonk 95B passed the two hardest `deep-eng-v2` checks that Glimmer missed (`render_psnr` on the 3D CSG raytracer and `tco_mutual_recursion` on the bytecode VM).
+*\*Combined rows pair the new custom quant on the previously imperfect suite (`Coder393 Calib` on `deep-eng-v2` and `Breadchonk 37G` on `deep-eng-v1`) with the earlier 100/100 run on the already-saturated suite.*
+
+Two patterns stand out in the data. First, Gemini 4 Neon still needed about 40% fewer turns (125 vs. 205 and 207) than either local model, which shows stronger first-pass planning. Second, Hessian calibration and targeted post-training closed the remaining accuracy gap on a single 16 GB GPU: `Coder393 Calib` fixed both `render_psnr` and `tco_mutual_recursion` on `deep-eng-v2` using 2.6x to 3.4x fewer output tokens than Neon, DeepSeek, or NemoChonk, while `Breadchonk 37G` fixed Raft Figure-8 on `deep-eng-v1` and cut NemoChonk's wall time by 1.82x (tokens down 49.6%).
 
 ## Known limits, drawbacks, and failed experiments
 
@@ -96,6 +101,6 @@ This repository builds on open-source inference engines, pull requests, and comm
 
 - Engines and tools: [`StillDeadcode/radiance`](https://codeberg.org/StillDeadcode/radiance) (requires a Codeberg login), [`turboderp-org/exllamav3`](https://github.com/turboderp-org/exllamav3), [`parth-thakre/exl3-rdna4-recipes`](https://github.com/parth-thakre/exl3-rdna4-recipes), [`mostlygeek/llama-swap`](https://github.com/mostlygeek/llama-swap), [`Niko1221/Strata`](https://github.com/Niko1221/Strata), and [`ggml-org/llama.cpp`](https://github.com/ggml-org/llama.cpp).
 - Pull request authors ported or combined in `patches/`: `@lazm0` (ExLlamaV3 `#836`), `@dev-gvs` (ExLlamaV3 `#821`), `@Scorpoon` (ExLlamaV3 `#791`, `#813`, `#816`), `@LINCOLN-LCL` (ExLlamaV3 `#837`), `@ErikBAndersen` (Radiance `#1552`, `#1561`), and `@StillDeadcode` and Radiance contributors (`#1685`).
-- Quantizers: [`dannybastos`](https://huggingface.co/dannybastos/Muse-Glimmer-1.5-30B-IQ4R-S-V4-DFlash2-Radiance), [`danielcherubini`](https://huggingface.co/danielcherubini/NemoChonk-Nano-95B-A7B-Preview-Radiance), [`rkcth`](https://huggingface.co/rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4), [`Danielkgr`](https://huggingface.co/Danielkgr/Muse-Glimmer-1.5-30B-IQ4R-Radiance), [`spiritbuun`](https://huggingface.co/spiritbuun/Muse-Glimmer-1.5-30B-EXL3-KFC-3.35bpw), [`mrv777`](https://huggingface.co/mrv777/Muse-Glimmer-1.5-30B-EXL3-3.50bpw-KV8-Abliterated), [`Honkware`](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-assistant-exl3-3.0bpw), and [`theroyallab`](https://huggingface.co/theroyallab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed).
+- Quantizers, Hessians, and post-trainers: [`nerkyor`](https://huggingface.co/nerkyor/Muse-Glimmer-1.5-30B-Coder393-EfficientThink), [`gostar77`](https://huggingface.co/datasets/gostar77/muse-glimmer-1.5-30b-iq6r-v4-calibration), [`chleba`](https://huggingface.co/chleba/breadchonk-nano-95b), [`StillDeadcode`](https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iqr-v4), [`dannybastos`](https://huggingface.co/dannybastos/Muse-Glimmer-1.5-30B-IQ4R-S-V4-DFlash2-Radiance), [`danielcherubini`](https://huggingface.co/danielcherubini/NemoChonk-Nano-95B-A7B-Preview-Radiance), [`rkcth`](https://huggingface.co/rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4), [`Danielkgr`](https://huggingface.co/Danielkgr/Muse-Glimmer-1.5-30B-IQ4R-Radiance), [`spiritbuun`](https://huggingface.co/spiritbuun/Muse-Glimmer-1.5-30B-EXL3-KFC-3.35bpw), [`mrv777`](https://huggingface.co/mrv777/Muse-Glimmer-1.5-30B-EXL3-3.50bpw-KV8-Abliterated), [`Honkware`](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-assistant-exl3-3.0bpw), and [`theroyallab`](https://huggingface.co/theroyallab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed).
 
 All measurements cover December 2026 on one machine. Raw chat logs, credentials, and host-specific scripts stay outside this repository.

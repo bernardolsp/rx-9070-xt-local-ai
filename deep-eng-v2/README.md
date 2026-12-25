@@ -13,18 +13,19 @@ We ran all four models with the same `omp --mode=json` harness and a 600-second 
 | Gemini 4 Neon (`medium`) | Cloud API | 100 / 100 | 6 / 6 | 55 / 55 | 1,545.3 s (25.8 m) | 62 / 134 | 171,170 | None |
 | DeepSeek v4.1 Flash (`medium`) | Cloud API | 100 / 100 | 6 / 6 | 55 / 55 | 513.9 s (8.6 m) | 106 / 172 | 214,181 | None |
 | NemoChonk-Nano 95B (`low`) | Local RX 9070 XT 16 GB, Radiance v2.13.0, `IQ2R-XL` 320K + vision | 100 / 100 | 6 / 6 | 55 / 55 | 2,170.0 s (36.2 m) | 119 / 250 | 227,747 | None |
-| Muse Glimmer 1.5 30B (`medium`) | Local RX 9070 XT 16 GB, Radiance v2.13.0, `i6r` 548K + vision | 95 / 100 | 4 / 6 | 53 / 55 | 645.3 s (10.8 m) | 131 / 164 | 64,992 | `voxel_csg_raytracer` (`render_psnr`), `bytecode_vm_jit_gc` (`tco_mutual_recursion`) |
+| Muse Glimmer 1.5 30B (`Coder393 Calib`, `medium`) | Local RX 9070 XT 16 GB, Radiance v2.13.0 + `#1675`/`#1657`, `i6r` 512K + vision | 100 / 100 | 6 / 6 | 55 / 55 | 1,068.1 s (17.8 m) | 126 / 162 | 66,600 | None |
+| Muse Glimmer 1.5 30B (old `dannybastos`, `medium`) | Local RX 9070 XT 16 GB, Radiance v2.13.0, `i6r` 548K + vision | 95 / 100 | 4 / 6 | 53 / 55 | 645.3 s (10.8 m) | 131 / 164 | 64,992 | `voxel_csg_raytracer` (`render_psnr`), `bytecode_vm_jit_gc` (`tco_mutual_recursion`) |
 
 ## Per-task breakdown
 
 | Task ID (points) | Gemini 4 Neon | DeepSeek v4.1 Flash | NemoChonk 95B (local) | Glimmer 1.5 30B (local) |
 |---|---|---|---|---|
-| `voxel_csg_raytracer` (20) | 20/20 (261 s) | 20/20 (125 s) | 20/20 (442 s) | 18/20 (177 s, failed `render_psnr`) |
-| `pbr_shader_rasterizer` (15) | 15/15 (221 s) | 15/15 (51 s) | 15/15 (98 s) | 15/15 (93 s) |
-| `bytecode_vm_jit_gc` (20) | 20/20 (356 s) | 20/20 (128 s) | 20/20 (600 s) | 17/20 (125 s, failed `tco_mutual_recursion`) |
-| `lsm_btree_tx_engine` (20) | 20/20 (295 s) | 20/20 (105 s) | 20/20 (336 s) | 20/20 (100 s) |
-| `async_crdt_collab_sync` (15) | 15/15 (219 s) | 15/15 (38 s) | 15/15 (290 s) | 15/15 (68 s) |
-| `monorepo_200k_rootcause` (10) | 10/10 (179 s) | 10/10 (53 s) | 10/10 (389 s) | 10/10 (66 s) |
+| `voxel_csg_raytracer` (20) | 20/20 (261 s) | 20/20 (125 s) | 20/20 (442 s) | 20/20 (317 s, `Coder393 Calib`; old 18/20) |
+| `pbr_shader_rasterizer` (15) | 15/15 (221 s) | 15/15 (51 s) | 15/15 (98 s) | 15/15 (72 s) |
+| `bytecode_vm_jit_gc` (20) | 20/20 (356 s) | 20/20 (128 s) | 20/20 (600 s) | 20/20 (469 s, `Coder393 Calib`; old 17/20) |
+| `lsm_btree_tx_engine` (20) | 20/20 (295 s) | 20/20 (105 s) | 20/20 (336 s) | 20/20 (82 s) |
+| `async_crdt_collab_sync` (15) | 15/15 (219 s) | 15/15 (38 s) | 15/15 (290 s) | 15/15 (66 s) |
+| `monorepo_200k_rootcause` (10) | 10/10 (179 s) | 10/10 (53 s) | 10/10 (389 s) | 10/10 (63 s) |
 
 ## What the tasks test
 

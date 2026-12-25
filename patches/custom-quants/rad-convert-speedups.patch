@@ -1,0 +1,102 @@
+diff --git a/tools/rad_convert.cpp b/tools/rad_convert.cpp
+--- a/tools/rad_convert.cpp
++++ b/tools/rad_convert.cpp
+@@ -177,6 +177,7 @@ struct Logical {
+     /* from a --reuse container when its source shard was skipped (not on disk) */
+     bool                reused_stub = false;
+     const RadFileEntry* reuse_entry = nullptr;
++    RadFile*            reuse_file = nullptr;
+     /* from the declarations that take it */
+     bool    declared = false;
+     int32_t layer = -1, expert = -1, slot = 0;
+@@ -1084,20 +1085,44 @@ int main(int argc, char** argv) {
+                             is_changed = true;
+                         }
+                 if (!is_changed) {
++                    RadFile* rf_hit = &reuse;
++                    const RadFileEntry* re_hit = re;
++                    const RecipeRule* r = recipe.match(name);
++                    bool matched_rule = !r;
++                    if (r) {
++                        auto rule_ok = [&](RadFile& RF, const RadFileEntry& E) {
++                            return r->quantizer == RF.str(E.quantizer) &&
++                                   norm_calib_opts(r->options_text()) == norm_calib_opts(RF.str(E.options));
++                        };
++                        if (rule_ok(reuse, *re)) {
++                            matched_rule = true;
++                        } else {
++                            for (RadFile& R : reuse_extra) {
++                                if (const RadFileEntry* e2 = R.find(name)) {
++                                    if (rule_ok(R, *e2)) {
++                                        rf_hit = &R;
++                                        re_hit = e2;
++                                        matched_rule = true;
++                                        break;
++                                    }
++                                }
++                            }
++                        }
++                    }
+                     Logical L;
+                     L.reused_stub = true;
+-                    L.reuse_entry = re;
+-                    L.enc = reuse.encoding(*re);
++                    L.reuse_entry = re_hit;
++                    L.reuse_file = rf_hit;
++                    L.enc = rf_hit->encoding(*re_hit);
+                     L.src.name = name;
+-                    L.src.rank = re->rank;
+-                    for (uint32_t i = 0; i < RAD_MAX_RANK; ++i) L.src.shape[i] = re->shape[i];
++                    L.src.rank = re_hit->rank;
++                    for (uint32_t i = 0; i < RAD_MAX_RANK; ++i) L.src.shape[i] = re_hit->shape[i];
+                     rad_enc_view(L.src.rank, L.src.shape, &L.src.rows, &L.src.cols);
+                     L.src.imported = true;
+-                    if (const RecipeRule* r = recipe.match(name)) {
+-                        const std::string rq = reuse.str(re->quantizer);
+-                        const std::string ro = reuse.str(re->options);
+-                        if (r->quantizer != rq ||
+-                            norm_calib_opts(r->options_text()) != norm_calib_opts(ro)) {
++                    if (r) {
++                        if (!matched_rule) {
++                            const std::string rq = rf_hit->str(re_hit->quantizer);
++                            const std::string ro = rf_hit->str(re_hit->options);
+                             L.status = RAD_E_NOTFOUND;
+                             L.why = "checkpoint shard is absent, and recipe rule '" + r->quantizer +
+                                     " " + r->options_text() + "' does not match --reuse entry '" +
+@@ -1732,13 +1757,14 @@ int main(int argc, char** argv) {
+             re = nullptr;
+             ++n_changed;
+         }
+-        if (L.reused_stub && (!re || !held_same(reuse, *re, ww, true))) {
++        RadFile* stub_rf = (L.reused_stub && L.reuse_file) ? L.reuse_file : &reuse;
++        if (L.reused_stub && (!re || !held_same(*stub_rf, *re, ww, true))) {
+             RAD_ERR("'%s': source shard is absent and --reuse entry does not match declared "
+                     "shape/encoding/group", ww.name.c_str());
+             w.abort();
+             return 1;
+         }
+-        if (re) {
++        if (re && stub_rf == &reuse) {
+             bool rep = false;
+             if (in_place) {
+                 /* --replace: the weight is written again past the end and the old planes are
+@@ -1781,7 +1807,7 @@ int main(int argc, char** argv) {
+             }
+             re = same ? re : nullptr;
+         }
+-        RadFile* rf = re ? &reuse : nullptr;
++        RadFile* rf = re ? stub_rf : nullptr;
+         for (size_t x = 0; !re && !reads_changed && x < reuse_extra.size(); ++x) {
+             RadFile& R = reuse_extra[x];
+             const RadFileEntry* e = R.find(ww.name);
+@@ -2291,7 +2317,9 @@ int main(int argc, char** argv) {
+         if (gpus.empty()) {
+             worker();
+         } else {
+-            const unsigned n = std::max(1u, (unsigned)gpus.size());
++            const unsigned env_w = std::getenv("RAD_LARGE_WORKERS")
++                ? (unsigned)std::atoi(std::getenv("RAD_LARGE_WORKERS")) : 0u;
++            const unsigned n = std::max(1u, std::max((unsigned)gpus.size(), env_w));
+             std::vector<std::thread> side;
+             side.reserve(n > 0 ? n - 1 : 0);
+             for (unsigned i = 1; i < n; ++i) side.emplace_back(worker);

@@ -14,7 +14,8 @@ We ran all four models with the same `omp --mode=json` harness and a 360-second 
 |---|---|---:|---:|---:|---:|---:|---|
 | Muse Glimmer 1.5 30B (`medium`) | Local RX 9070 XT 16 GB, Radiance v2.13.0, `i6r` 548K + vision | 100 / 100 | 7 / 7 | 418.4 s (7.0 m) | 81 / 119 | 46,805 | None |
 | Gemini 4 Neon (`medium`) | Cloud API | 100 / 100 | 7 / 7 | 1,327.1 s (22.1 m) | 63 / 120 | 137,081 | None |
-| NemoChonk-Nano 95B (`low`) | Local RX 9070 XT 16 GB, Radiance v2.13.0, `IQ2R-XL` 320K + vision | 97 / 100 | 6 / 7 | 1,470.4 s (24.5 m) | 99 / 204 | 165,254 | `raft_lite_election` (`figure8_commit_rule`) |
+| NemoChonk-Nano 95B (`Breadchonk 37G`, `low`) | Local RX 9070 XT 16 GB, Radiance v2.13.0, `16/28` `down` `u3`/`u4` 320K text-only | 100 / 100 | 7 / 7 | 808.0 s (13.5 m) | 86 / 172 | 83,324 | None |
+| NemoChonk-Nano 95B (stock `IQ2R-XL`, `low`) | Local RX 9070 XT 16 GB, Radiance v2.13.0, `IQ2R-XL` 320K + vision | 97 / 100 | 6 / 7 | 1,470.4 s (24.5 m) | 99 / 204 | 165,254 | `raft_lite_election` (`figure8_commit_rule`) |
 | DeepSeek v4.1 Flash (`medium`) | Cloud API | 96 / 100 | 6 / 7 | 382.4 s (6.4 m) | 68 / 101 | 115,093 | `incremental_build_dag` (`dag_waves_and_determinism`, `stale_gc_and_artifact_cache`) |
 
 ## Limits of this benchmark

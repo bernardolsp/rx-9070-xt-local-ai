@@ -1,0 +1,52 @@
+# Breadchonk v3.0 (NemoChonk-Nano-95B) — 37.04 GiB Asymmetric down-Boosted + MTP
+# Target hardware: 16 GB RX 9070 XT (gfx1201) + 32 GB RAM (mm-max-patches: 0 -> 33.93 GiB placed, 0 MiB swap)
+#
+# Built in ~37 seconds on CPU ($0 cloud cost) via rad-convert --reuse A --reuse B --reuse-only:
+#   - Dense INT8 trunk + shared experts: Breadchonk v3.0 (chleba/breadchonk-nano-95b)
+#   - EXPCALIB-calibrated u2/u3/u4 ffn_gate_up_exps + u2 MTP: danielcherubini nemochonk-nano-iq2r-xl-mtp.rad
+#   - EXPCALIB-calibrated u3/u4 ffn_down_exps (16/28 layers: all entry blk.5-16 + all exit blk.45-66):
+#     danielcherubini nemochonk-nano-iq3r-s-mtp.rad
+
+blk.*.gdp_in.weight                 rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+blk.*.gdp_out.weight                rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+*blk.*.attn_qkv.weight              rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+*blk.*.attn_output.weight           rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+*blk.*.attn_idx_wq_b.weight         rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+blk.*.ffn_up.weight                 rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+blk.*.ffn_down.weight               rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+*blk.*.ffn_latent_in.weight         rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+*blk.*.ffn_latent_out.weight        rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+*blk.*.ffn_up_shexp.weight          rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+*blk.*.ffn_down_shexp.weight        rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+mtp.eh_proj.weight                  rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+output.weight                       rtn  codes=i8 group=128 scale=bf16 clamp=sym rule=search
+mtp.draft_head.weight               rtn  codes=u2 zero=u8 group=128 scale=f16 rule=search
+
+blk.59.ffn_gate_up_exps.*.weight    gptq codes=u4 tcq=16 tcq_code=mad tcq_rows=512 block=1x* scale=f32 transform=fwht128 tcq_gain=1.12 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.59.ffn_down_exps.*.weight       gptq codes=u4 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.12 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.61.ffn_gate_up_exps.*.weight    gptq codes=u4 tcq=16 tcq_code=mad tcq_rows=512 block=1x* scale=f32 transform=fwht128 tcq_gain=1.12 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.61.ffn_down_exps.*.weight       gptq codes=u4 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.12 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.12.ffn_down_exps.*.weight       gptq codes=u4 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.12 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+
+blk.5.ffn_gate_up_exps.*.weight     gptq codes=u3 tcq=16 tcq_code=mad tcq_rows=512 block=1x* scale=f32 transform=fwht128 tcq_gain=1.08 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.5.ffn_down_exps.*.weight        gptq codes=u3 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.08 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.64.ffn_gate_up_exps.*.weight    gptq codes=u3 tcq=16 tcq_code=mad tcq_rows=512 block=1x* scale=f32 transform=fwht128 tcq_gain=1.08 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.64.ffn_down_exps.*.weight       gptq codes=u3 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.08 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.66.ffn_gate_up_exps.*.weight    gptq codes=u3 tcq=16 tcq_code=mad tcq_rows=512 block=1x* scale=f32 transform=fwht128 tcq_gain=1.08 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.66.ffn_down_exps.*.weight       gptq codes=u3 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.08 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+
+blk.7.ffn_down_exps.*.weight        gptq codes=u3 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.08 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.9.ffn_down_exps.*.weight        gptq codes=u3 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.08 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.14.ffn_down_exps.*.weight       gptq codes=u3 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.08 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.16.ffn_down_exps.*.weight       gptq codes=u3 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.08 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.45.ffn_down_exps.*.weight       gptq codes=u3 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.08 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.48.ffn_down_exps.*.weight       gptq codes=u3 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.08 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.50.ffn_down_exps.*.weight       gptq codes=u3 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.08 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.52.ffn_down_exps.*.weight       gptq codes=u3 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.08 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.54.ffn_down_exps.*.weight       gptq codes=u3 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.08 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.57.ffn_down_exps.*.weight       gptq codes=u3 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.08 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+
+blk.*.ffn_gate_up_exps.*.weight     gptq codes=u2 tcq=15 tcq_code=mad tcq_rows=512 block=1x* scale=f32 transform=fwht128 tcq_gain=1.04 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+blk.*.ffn_down_exps.*.weight        gptq codes=u2 tcq=15 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.04 damp=0.01 tcq_order=1 calib=${EXPCALIB}
+mtp.blk.*.ffn_gate_up_exps.*.weight gptq codes=u2 tcq=15 tcq_code=mad tcq_rows=512 block=1x* scale=f32 transform=fwht128 tcq_gain=1.04 damp=0.01
+mtp.blk.*.ffn_down_exps.*.weight    gptq codes=u2 tcq=15 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.04 damp=0.01
