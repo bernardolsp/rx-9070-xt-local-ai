@@ -1,0 +1,2029 @@
+diff --git a/abi/rad_op_schemas.h b/abi/rad_op_schemas.h
+index 2440faaf..d3c07978 100644
+--- a/abi/rad_op_schemas.h
++++ b/abi/rad_op_schemas.h
+@@ -356,6 +356,7 @@ static const RadParamSpec kRadSp_304[] = { RAD_SP_I("M"), RAD_SP_I("heads"), RAD
+ static const RadParamSpec kRadSp_305[] = { RAD_SP_I("M"), RAD_SP_I("n"), RAD_SP_F("eps"), RAD_SP_S("dtype") };
+ static const RadParamSpec kRadSp_306[] = { RAD_SP_I("M"), RAD_SP_I("n"), RAD_SP_I("mult"), RAD_SP_S("dtype") };
+ static const RadParamSpec kRadSp_307[] = { RAD_SP_I("M"), RAD_SP_I("n"), RAD_SP_I("hc"), RAD_SP_F("scale"), RAD_SP_S("dtype") };
++static const RadParamSpec kRadSp_pnh[] = { RAD_SP_I("M"), RAD_SP_I("n"), RAD_SP_F("eps"), RAD_SP_F("post_eps"), RAD_SP_I("group"), RAD_SP_S("dtype"), RAD_SP_FO("wadd") };
+ 
+ static const RadOperandSpec kRadSo_0[] = { RAD_SO_IN("a"), RAD_SO_IN("b"), RAD_SO_OUT("y") };
+ static const RadOperandSpec kRadSo_1[] = { RAD_SO_IO("x"), RAD_SO_IN("a"), RAD_SO_WGT("w"), RAD_SO_OUT("y") };
+@@ -741,6 +742,7 @@ static const RadOperandSpec kRadSo_ar_wres_wr_hi8[] = { RAD_SO_IN("u"), RAD_SO_I
+ 
+ /* Anima flow_sampler op schema. */
+ static const RadOperandSpec kRadSo_343[] = { RAD_SO_IN("v"), RAD_SO_IN("sigma"), RAD_SO_IN("sigma_next"), RAD_SO_IN("sigma_prev"), RAD_SO_IN("sigma_prev2"), RAD_SO_IN("cfg"), RAD_SO_IN("pair"), RAD_SO_IN("lane"), RAD_SO_IN("flags"), RAD_SO_IN("seed"), RAD_SO_IN("sampler"), RAD_SO_IN("step"), RAD_SO_IN("cu_seqlens"), RAD_SO_IO("state"), RAD_SO_IO("hist"), RAD_SO_IOO("preview") };
++static const RadOperandSpec kRadSo_pnh[] = { RAD_SO_IN("x"), RAD_SO_IO("residual"), RAD_SO_WGT("w"), RAD_SO_OUT("q"), RAD_SO_OUT("scale"), RAD_SO_OUTO("out_bf16"), RAD_SO_WGT("w_post") };
+ 
+ static const RadOpSchema kRadOpSchemas[] = {
+     { "act_mul", RAD_SCH_ARR(kRadSp_0), RAD_SCH_ARR(kRadSo_0), "y = act(a) * b, `act` \\\"silu\\\", \\\"gelu\\\" (exact erf), \\\"gelu_tanh\\\", \\\"sigmoid\\\", \\\"quick_gelu\\\" or \\\"relu\\\" (relu(x)^2 with one tensor in both operands). The activation is rounded to y's dtype before the product, which is the unfused pair. `a` and `b` may be column slices of one fused row." },
+@@ -1063,6 +1065,7 @@ static const RadOpSchema kRadOpSchemas[] = {
+     { "pool_rows", RAD_SCH_ARR(kRadSp_164), RAD_SCH_ARR(kRadSo_2), "Row r of y is the mean of x's rows [r*k, r*k + k), summed in f32 and rounded to y's dtype, then times `mult` (default 1) and rounded again. M, the input rows, is a multiple of k." },
+     { "posemb_resample", RAD_SCH_ARR(kRadSp_165), RAD_SCH_ARR(kRadSo_182), "y [T_h * T_w, n] = the learned S_h x S_w table (`table` [S_h * S_w, n], row-major) resampled bilinearly to a T_h x T_w grid, row i_h * T_w + i_w: per axis coord = S * (i + 0.5) / T - 0.5 clamped to [0, S - 1], taps floor(coord) and the next one clamped at S - 1, linear weights. align_corners=False with edge taps clamped. The four taps are summed in f32 (top-left, top-right, bottom-left, bottom-right), each weighted by its row and column weights, and y is rounded once to its dtype. Added to x by the caller, or read as a table of its own." },
+     { "position_scale", RAD_SCH_ARR(kRadSp_166), RAD_SCH_ARR(kRadSo_183), "Scale query row p by 1 + beta * log(1 + floor(position[p] / original)), rounding the scale to x's dtype before multiplication. Positions are nonnegative i32." },
++    { "postnorm_add_rmsnorm_had_quant_i8g", RAD_SCH_ARR(kRadSp_pnh), RAD_SCH_ARR(kRadSo_pnh), "post-norm the delta at `post_eps` against `w_post`, add it to the residual (written back), then the rotated int8 pre-norm at `eps` against `w`, in one pass: byte-identical to rmsnorm(w_post, post_eps), add(residual, pv), rmsnorm_had_quant_i8g(w, eps, group). `out_bf16` receives the UNROTATED pre-norm output." },
+     { "prefetch", RAD_SCH_ARR(kRadSp_167), RAD_SCH_ARR(kRadSo_184), "read a weight's leading bytes so they are in the cache when the next kernel streams them; writes nothing." },
+     { "q_norm_rope", RAD_SCH_ARR(kRadSp_260), RAD_SCH_ARR(kRadSo_294), "per-head Q RMS norm and NeoX rotary in place (bf16)." },
+     { "qk_norm_rope", RAD_SCH_ARR(kRadSp_168), RAD_SCH_ARR(kRadSo_185), "Per-head RMS norm of q and k against their own gains, then rope. THE NORM OUTPUT IS ROUNDED TO THE TENSOR'S DTYPE BEFORE THE ROTATION, which is what the unfused pair does. `v_norm` 1 also RMS-norms each v head with a unit gain, unrotated. An absent gain is a unit gain without `wadd`; `rotary_dim` 0 is the norm alone, `positions` then optional. `mode` \\\"axial\\\" is rope's axial (its section ladders also over rank-1 positions), and f32 positions are read as rope reads them." },
+diff --git a/arch/museglimmer/museglimmer.cpp b/arch/museglimmer/museglimmer.cpp
+index ec7c2cf9..2fd9c884 100644
+--- a/arch/museglimmer/museglimmer.cpp
++++ b/arch/museglimmer/museglimmer.cpp
+@@ -55,6 +55,12 @@ static bool muse_tree_requested() {
+     return flag && std::strcmp(flag, "1") == 0;
+ }
+ 
++/* Single-rank sandwich-norm fusion, on unless explicitly disabled for an A/B. */
++static bool muse_fuse_norm() {
++    const char* flag = std::getenv("RADIANCE_GLIMMER_FUSE_NORM");
++    return !(flag && std::strcmp(flag, "0") == 0);
++}
++
+ static bool muse_tree_drafter(const RadModelMeta* meta) {
+     return muse_draft_is_dflash2(meta) && rad_meta_geti(meta, "draft.dflash_config.block_size", 0) == 16;
+ }
+@@ -140,6 +146,47 @@ struct MuseJunction {
+     }
+ };
+ 
++/* Single-rank sandwich norm junction (postnorm_add_rmsnorm_had_quant_i8g): a branch's post-norm,
++ * the residual add it feeds and the next pre-norm's Hadamard/int8 quantisation, in one kernel.
++ * The branch delta is `x` (read-only); the residual `res` (b_x) is read and written; `out` is the
++ * next norm's unrotated bf16 output when a plain bf16 linear reads it, else RAD_NONE. */
++struct MuseLocalJunction {
++    rad_op     op = 0;
++    int64_t    hi = 0;
++    rad_buf    x = 0, res = 0, q8 = 0, s8 = 0, out = 0;
++    rad_weight w = 0, wp = 0;
++
++    int declare(RadBuilder* b, const Geom& g, double post_eps, rad_buf x_, rad_buf res_,
++                rad_weight w_, rad_weight wp_, rad_buf out_, const ActQ& into, int64_t max_rows,
++                int64_t group) {
++        x = x_; res = res_; w = w_; wp = wp_; out = out_;
++        q8 = into.q8; s8 = into.s8;
++        if (!x || !res || !w || !wp || !q8 || !s8 || max_rows < 1) return RAD_OK;
++        const int64_t band = std::min<int64_t>(g.max_tok, max_rows);
++        if (!rad_op_declared(b, "postnorm_add_rmsnorm_had_quant_i8g")) return RAD_OK;
++        const RadParam p[] = {
++            RAD_RANGE("M", 1, band), RAD_INT("n", g.n_embd),
++            RAD_F64("eps", g.eps), RAD_F64("post_eps", post_eps),
++            RAD_INT("group", group), RAD_STR("dtype", g.dtype), RAD_F64("wadd", 1.0),
++        };
++        const rad_weight ws[2] = { w, wp };
++        op = rad_decl_op(b, "postnorm_add_rmsnorm_had_quant_i8g", p,
++                         (int)(sizeof p / sizeof p[0]), ws, 2);
++        if (!op) return RAD_OK;
++        const rad_buf rd[2] = { x, res };
++        rad_buf wr[4] = { res, q8, s8, out };
++        rad_op_reads (b, op, rd, 2);
++        rad_op_writes(b, op, wr, out ? 4 : 3);
++        hi = band;
++        return RAD_OK;
++    }
++    bool fits(int64_t T) const { return op && T >= 1 && T <= hi; }
++    void step(RadCtx* c, int64_t T) const {
++        RAD_ISSUE_N(c, op, T, brows(x, T), brows(res, T), RAD_W(w), brows(q8, T), brows(s8, T),
++                    out ? brows(out, T) : RAD_NONE, RAD_W(wp));
++    }
++};
++
+ /* One trunk layer. The rope ops exist only where layer_rope_theta says so; the branch is fixed
+  * per layer by the model. */
+ struct Layer {
+@@ -158,6 +205,7 @@ struct Layer {
+     NormQuant nq_attn, nq_ffn;
+     GateQuant gq_ffn;
+     MuseJunction j_am, j_ma;
++    MuseLocalJunction j_attn, j_ffn;
+     /* Which of the seven are rotated (kRot*): all in a whole rotated trunk, none in a plain one. A
+      * rotated trunk may keep any linear plain bf16 (a recipe's measured promotions); that linear
+      * rides gemm_nt over the bf16 plane its producer writes beside the codes. */
+@@ -201,6 +249,7 @@ struct Model {
+      * at group 128. Every other trunk linear is the same family at the same group or plain bf16. */
+     bool   rotated_i8 = false, iq8r = false, iqr_v4 = false;
+     bool   fuse_junc = false;
++    bool   fuse_local = false;
+     int64_t rot_group = RAD_SCALE_GROUP;
+     ActQ a_h{}, a_attn{}, a_ffn{};
+ 
+@@ -1017,6 +1066,35 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
+         m.fuse_junc = ok && any;
+     }
+ 
++    /* ---- single-rank sandwich norm junction (postnorm_add_rmsnorm_had_quant_i8g): post-norm +
++     * residual add + the next pre-norm's rotated int8 quantisation in one kernel, on each
++     * attn->FFN and FFN->next-attn transition. The update is written to b_x, so a drafter tap
++     * issued after the layer sees the same residual as before; layer 0's pre-attn norm, the last
++     * layer's output norm and the final norm stay unfused. RADIANCE_GLIMMER_FUSE_NORM=0 disables. */
++    if (m.rotated_i8 && m.a_h.q8_fed && g.world == 1 && !m.calib.on &&
++        !std::strcmp(g.dtype, "bf16") && g.n_embd <= 28672 && muse_fuse_norm() &&
++        rad_op_declared(b, "postnorm_add_rmsnorm_had_quant_i8g")) {
++        bool any = false;
++        for (size_t li = 0; li < m.layers.size(); ++li) {
++            Layer& lay = m.layers[li];
++            if (lay.nq_ffn.op) {
++                RAD_ARCH_TRY(lay.j_attn.declare(b, g, m.post_eps, m.b_h, m.b_x, lay.w_fnorm,
++                                                lay.w_post, (rad_buf)0, m.a_h, g.max_tok,
++                                                m.rot_group));
++                if (lay.j_attn.op) any = true;
++            }
++            if (li + 1 < m.layers.size() && m.layers[li + 1].nq_attn.op) {
++                const Layer& nx = m.layers[li + 1];
++                const bool need_bf16 = (nx.rot & kRotIn) != kRotIn;
++                RAD_ARCH_TRY(lay.j_ffn.declare(b, g, m.post_eps, m.b_h, m.b_x, nx.w_norm,
++                                                lay.w_fpost, need_bf16 ? m.b_h : (rad_buf)0,
++                                                m.a_h, g.max_tok, m.rot_group));
++                if (lay.j_ffn.op) any = true;
++            }
++        }
++        m.fuse_local = any;
++    }
++
+     /* ---- the head. The final norm is a plain RMSNorm (wadd 0) that also carries the logits'
+      * pre-scale: its output feeds only the head, so mult here is logits * output_multiplier
+      * exactly. */
+@@ -1309,6 +1387,8 @@ static void step(RadCtx* c, const RadBatch* batch) {
+         else               l.lo.step(c, m.b_attn, m.b_h, T);
+         if (m.fuse_junc && l.j_am.fits(T)) {
+             l.j_am.step(c, T);
++        } else if (l.j_attn.fits(T)) {
++            l.j_attn.step(c, T);
+         } else {
+             if (l.op_ar) RAD_ISSUE_N(c, l.op_ar, T * m.g.n_embd, brows(m.b_h, T), RAD_NONE);
+             RAD_ISSUE(c, l.op_post, brows(m.b_h, T), RAD_W(l.w_post), brows(m.b_h, T));
+@@ -1329,6 +1409,9 @@ static void step(RadCtx* c, const RadBatch* batch) {
+         if (m.fuse_junc && l.j_ma.fits(T)) {
+             l.j_ma.step(c, T);
+             skip_attn_norm = true;
++        } else if (l.j_ffn.fits(T)) {
++            l.j_ffn.step(c, T);
++            skip_attn_norm = true;
+         } else {
+             if (l.op_far) RAD_ISSUE_N(c, l.op_far, T * m.g.n_embd, brows(m.b_h, T), RAD_NONE);
+             RAD_ISSUE(c, l.op_fpost, brows(m.b_h, T), RAD_W(l.w_fpost), brows(m.b_h, T));
+diff --git a/docs/OPS.md b/docs/OPS.md
+index ad109ffe..8e6257c4 100644
+--- a/docs/OPS.md
++++ b/docs/OPS.md
+@@ -133,6 +133,7 @@ Activation quantisers, FWHT/block rotations, and KV/state packing (see `docs/IQR
+ | `gated_had_quant_i8g` | `M` `n` `group` `dtype` `act`:str/opt | `gate_up` → `q`, `scale`, `out_bf16`? |
+ | `swiglu_clamped_had_quant_i8g` | `M` `n` `limit`:f64 `group` `dtype` | `gate_up` → `q`, `scale`, `out_bf16`? |
+ | `rmsnorm_had_quant_i8g` | `M` `n` `eps`:f64 `group` `dtype` `wadd`:f64/opt | `x`, `residual`:inout?, `w`w → `q`, `scale`, `out_bf16`? |
++| `postnorm_add_rmsnorm_had_quant_i8g` | `M` `n` `eps`:f64 `post_eps`:f64 `group` `dtype` `wadd`:f64/opt | `x`, `residual`:inout, `w`w → `q`, `scale`, `out_bf16`?; `w_post`w |
+ | `gate_quant_fp8` | `M` `n` `group` `dtype` `act`:str/opt | `gate`, `x` → `q`, `scale`, `out_bf16`? |
+ | `gate_had_quant_i8g` | `M` `n` `group` `dtype` `act`:str/opt | `gate`, `x` → `q`, `scale`, `out_bf16`? |
+ | `rmsnorm_quant_i8` | `M` `n` `eps`:f64 `dtype` `wadd`:f64/opt | `x`, `residual`:inout?, `w`w → `q`, `scale`, `out_bf16`?; `w_post`w?, `scalar`w? |
+diff --git a/kernelcommon/rad_gpu_shapes.h b/kernelcommon/rad_gpu_shapes.h
+index 6d33b20f..57c33e96 100644
+--- a/kernelcommon/rad_gpu_shapes.h
++++ b/kernelcommon/rad_gpu_shapes.h
+@@ -2385,6 +2385,31 @@ extern "C" int RAD_SHAPES_FN(shape_rmsnorm_had_quant_i8g)(const RadParam* p, int
+     RAD_SHAPE_PICK(l);
+ }
+ 
++#if RAD_SHAPES_IS_R4D
++/* postnorm_add_rmsnorm_had_quant_i8g: post-norm the delta, add into the residual, pre-norm the
++ * updated residual and quantise. Operands: delta x, residual inout, pre-norm gain w, codes q,
++ * f32 scales, optional bf16 norm output, post-norm gain w_post. */
++extern "C" int RAD_SHAPES_FN(shape_postnorm_add_rmsnorm_had_quant_i8g)(const RadParam* p, int n_p,
++                                                                      int operand, RadOpdDesc* out) {
++    const int64_t M = pi(p, n_p, "M");
++    const int64_t n = pi(p, n_p, "n");
++    const int64_t g = pi(p, n_p, "group", RAD_SHAPES_SYM(I8_GROUP));
++    if (g != RAD_SHAPES_SYM(I8_GROUP) && g != RAD_SHAPES_SYM(I8_GROUP_WIDE))
++        return RAD_E_UNSUPPORTED;
++    const uint32_t D = dt_act(p, n_p, "dtype");
++    const RadOpdDesc l[] = {
++        opd(D, M, n),                               /* 0: x (delta) in */
++        opd(D, M, n),                               /* 1: residual inout */
++        opd((uint32_t)RAD_F32, n),                  /* 2: w (pre-norm gain) */
++        opd((uint32_t)RAD_I8, M, n),                /* 3: q (codes) */
++        opd((uint32_t)RAD_F32, M, (n + g - 1) / g), /* 4: scale */
++        opd(D, M, n),                               /* 5: out_bf16? */
++        opd((uint32_t)RAD_F32, n),                  /* 6: w_post (post-norm gain) */
++    };
++    RAD_SHAPE_PICK(l);
++}
++#endif
++
+ extern "C" int RAD_SHAPES_FN(shape_gated_had_quant_i8g)(const RadParam* p, int n_p, int operand,
+                                              RadOpdDesc* out) {
+ 
+diff --git a/libr4d/r4d_fused_quant.hip b/libr4d/r4d_fused_quant.hip
+index 2e4805a7..541b421b 100644
+--- a/libr4d/r4d_fused_quant.hip
++++ b/libr4d/r4d_fused_quant.hip
+@@ -4454,9 +4454,10 @@ __global__ __launch_bounds__(THR) void ar_rmsnorm_had_quant_i8g_wide_kernel(
+ // Shared exact sandwich epilogue over an LDS-staged folded bf16 row:
+ //   post-norm(w_post, post_eps, wadd) -> residual += pv -> pre-norm(w, eps, wadd) -> Hadamard/IQ8R.
+ // Caller must have populated rowbuf[0..n) and issued __syncthreads(). Reads only LDS for both
+-// sums and for norm_quant_row, so `yr` may safely alias `x`.
+-template <bool WF32, uint32_t THR>
+-__device__ __forceinline__ void sandwich_iq8r_row_lds(
++// sums and for norm_quant_row, so `yr` may safely alias `x`. SUB 1 is the 128-column scale group,
++// SUB 2 IQ8R's 256-column group (each 128-wide half rotated on its own).
++template <bool WF32, uint32_t THR, uint32_t SUB>
++__device__ __forceinline__ void sandwich_hi8_row_lds(
+     uint16_t* __restrict__ rowbuf, uint16_t* __restrict__ rr, const void* __restrict__ w,
+     const void* __restrict__ wp, uint16_t* __restrict__ yr, uint8_t* __restrict__ qr,
+     float* __restrict__ s, size_t s_row, uint32_t n, uint32_t nkb, float eps, float post_eps,
+@@ -4475,8 +4476,63 @@ __device__ __forceinline__ void sandwich_iq8r_row_lds(
+     __syncthreads();
+     const float ss = lanes_sumsq(rowbuf, n);
+     const float s2 = rsqrtf(block_sum<THR / kWave>(ss, lds) / (float)n + eps);
+-    norm_quant_row<WF32, THR, true, 2, true>(rowbuf, w, yr, qr, s, s_row, n, nkb, s2, wadd);
++    norm_quant_row<WF32, THR, true, SUB, true>(rowbuf, w, yr, qr, s, s_row, n, nkb, s2, wadd);
++}
++
++template <bool WF32, uint32_t THR>
++__device__ __forceinline__ void sandwich_iq8r_row_lds(
++    uint16_t* __restrict__ rowbuf, uint16_t* __restrict__ rr, const void* __restrict__ w,
++    const void* __restrict__ wp, uint16_t* __restrict__ yr, uint8_t* __restrict__ qr,
++    float* __restrict__ s, size_t s_row, uint32_t n, uint32_t nkb, float eps, float post_eps,
++    float wadd, float* lds) {
++    sandwich_hi8_row_lds<WF32, THR, 2>(rowbuf, rr, w, wp, yr, qr, s, s_row, n, nkb, eps, post_eps,
++                                       wadd, lds);
++}
++
++// Single-rank post-norm + residual add + pre-norm + Hadamard/int8 quantisation in one pass over a
++// row (postnorm_add_rmsnorm_had_quant_i8g): one workgroup per row, the delta staged in LDS and the
++// updated residual written back before the second norm, byte-identical to rmsnorm(w_post, post_eps)
++// + add(residual, pv) + rmsnorm_had_quant_i8g(w, eps).
++#define R4D_PNH_PARAMS const uint16_t* __restrict__ x, uint16_t* __restrict__ res,               \
++    const void* __restrict__ w, const void* __restrict__ wp, uint16_t* __restrict__ y,           \
++    uint8_t* __restrict__ q, float* __restrict__ s, uint32_t M, uint32_t n, uint32_t nkb,        \
++    float eps, float post_eps, float wadd, uint32_t x_ld, uint32_t r_ld, uint32_t y_ld,          \
++    uint32_t q_ld, uint32_t s_ld
++#define R4D_PNH_ARGS x, res, w, wp, y, q, s, M, n, nkb, eps, post_eps, wadd, x_ld, r_ld, y_ld,    \
++    q_ld, s_ld
++template <bool WF32, uint32_t THR, uint32_t SUB>
++__device__ __forceinline__ void postnorm_add_hi8_body(
++    uint16_t* __restrict__ rowbuf, float* __restrict__ lds, R4D_PNH_PARAMS) {
++    const uint32_t row = blockIdx.x;
++    if (row >= M) return;
++    const uint32_t tid = threadIdx.x;
++    const uint16_t* __restrict__ xr = x + (size_t)row * x_ld;
++    uint16_t* __restrict__ rr = res + (size_t)row * r_ld;
++    uint16_t* __restrict__ yr = y ? y + (size_t)row * y_ld : nullptr;
++    for (uint32_t i = tid; i < n; i += THR) rowbuf[i] = xr[i];
++    __syncthreads();
++    sandwich_hi8_row_lds<WF32, THR, SUB>(
++        rowbuf, rr, w, wp, yr, q + (size_t)row * q_ld, s, (size_t)row * s_ld, n, nkb, eps,
++        post_eps, wadd, lds);
++}
++template <bool WF32, uint32_t THR, uint32_t SUB>
++__global__ __launch_bounds__(THR) void postnorm_add_rmsnorm_had_quant_i8g_kernel(
++    R4D_PNH_PARAMS) {
++    extern __shared__ uint16_t rowbuf[];
++    __shared__ float lds[THR / kWave];
++    postnorm_add_hi8_body<WF32, THR, SUB>(rowbuf, lds, R4D_PNH_ARGS);
+ }
++template <bool WF32, uint32_t THR, uint32_t SUB>
++__global__ __launch_bounds__(THR) void r4dchain_postnorm_add_rmsnorm_had_quant_i8g_kernel(
++    R4D_PNH_PARAMS) {
++    r4d_chain_wait();
++    extern __shared__ uint16_t rowbuf[];
++    __shared__ float lds[THR / kWave];
++    postnorm_add_hi8_body<WF32, THR, SUB>(rowbuf, lds, R4D_PNH_ARGS);
++    r4d_chain_done();
++}
++#undef R4D_PNH_ARGS
++#undef R4D_PNH_PARAMS
+ 
+ // Two-rank exact all-reduce + sandwich post-norm (post_eps) + residual add + pre-norm (eps) +
+ // 128-wide Hadamard + IQ8R (256-group) int8 quantisation (ar_rmsnorm_post_had_quant_i8g).
+@@ -6050,6 +6106,106 @@ extern "C" int r4d_rad_rmsnorm_had_quant_i8g(const RadArgs* a, RadStream s) {
+     return rad_rmsnorm_quant(a, s, true);
+ }
+ 
++/* postnorm_add_rmsnorm_had_quant_i8g: one workgroup per row, one pass staged in LDS.
++ *   x [M][n]        bf16 delta (read-only)
++ *   res [M][n]      bf16 residual, read and written with the post-normed delta added
++ *   w, wp [n]       f32 or bf16 pre-norm and post-norm gains
++ *   q [M][n]        int8 codes (rotated, group 128 or 256)
++ *   s [M][n/group]  f32 scales
++ *   y [M][n]        optional bf16 UNROTATED pre-norm output
++ */
++static int postnorm_add_had_quant_launch(long x, long res, long w, long wp, long y, long q,
++                                         long s, int M, int n, float eps, float post_eps,
++                                         float wadd, int w_f32, int x_ld, int r_ld, int y_ld,
++                                         int q_ld, int s_ld, long stream, int group, bool chain) {
++    if (!x || !res || !w || !wp || !q || !s) return -1;
++    if (M <= 0 || n <= 0) return -2;
++    if (group != (int)kGroup && group != (int)(2 * kGroup)) return -12;
++    if (n % group) return -3;
++    if ((size_t)n * sizeof(uint16_t) > 56 * 1024) return -6;
++    if (!x_ld) x_ld = n;
++    if (!r_ld) r_ld = n;
++    if (!y_ld) y_ld = n;
++    if (!q_ld) q_ld = n;
++    const int nkb = n / group;
++    if (!s_ld) s_ld = nkb;
++    const int thr = r4d_act_threads(M, n);
++    const bool ch = chain && M <= 64;
++    const uint32_t gx = ch ? (uint32_t)M
++                           : r4d_cliff_rows((uint32_t)M, 1u, (uint32_t)(thr / (int)kWave));
++    const size_t lds_bytes = (size_t)n * sizeof(uint16_t);
++#define R4D_PNH_K(WF, T, SUB, K_)                                                               \
++    (void)R4D_EMIT((RadStream)(uintptr_t)stream, (K_), dim3(gx), dim3((uint32_t)thr), lds_bytes, \
++                   (const uint16_t*)x, (uint16_t*)res, (const void*)w, (const void*)wp,          \
++                   (uint16_t*)y, (uint8_t*)q, (float*)s, (uint32_t)M, (uint32_t)n,               \
++                   (uint32_t)nkb, eps, post_eps, wadd, (uint32_t)x_ld, (uint32_t)r_ld,           \
++                   (uint32_t)y_ld, (uint32_t)q_ld, (uint32_t)s_ld)
++#define R4D_PNH_C(WF, T, SUB)                                                                   \
++    do { if (ch)                                                                                 \
++             R4D_PNH_K(WF, T, SUB,                                                              \
++                       (r4dchain_postnorm_add_rmsnorm_had_quant_i8g_kernel<WF, T, SUB>));       \
++         else                                                                                    \
++             R4D_PNH_K(WF, T, SUB, (postnorm_add_rmsnorm_had_quant_i8g_kernel<WF, T, SUB>));    \
++    } while (0)
++#define R4D_PNH_T(WF, SUB)                                                                      \
++    do { if (thr == 1024)    R4D_PNH_C(WF, 1024, SUB);                                          \
++         else if (thr == 512) R4D_PNH_C(WF, 512, SUB);                                          \
++         else                 R4D_PNH_C(WF, 256, SUB); } while (0)
++    if (w_f32) {
++        if (group == (int)(2 * kGroup)) R4D_PNH_T(true, 2u);
++        else                            R4D_PNH_T(true, 1u);
++    } else {
++        if (group == (int)(2 * kGroup)) R4D_PNH_T(false, 2u);
++        else                            R4D_PNH_T(false, 1u);
++    }
++#undef R4D_PNH_T
++#undef R4D_PNH_C
++#undef R4D_PNH_K
++    return hipGetLastError() == hipSuccess ? 0 : -4;
++}
++
++extern "C" int r4d_rad_postnorm_add_rmsnorm_had_quant_i8g(const RadArgs* a, RadStream s) {
++    const RadTensor* x  = r4d_opt(a, PNH_X);
++    const RadTensor* rs = r4d_opt(a, PNH_RES);
++    const RadTensor* w  = r4d_opt(a, PNH_W);
++    const RadTensor* wp = r4d_opt(a, PNH_WP);
++    const RadTensor* q  = r4d_opt(a, PNH_Q);
++    const RadTensor* sc = r4d_opt(a, PNH_S);
++    const RadTensor* y  = r4d_opt(a, PNH_Y);
++    if (!x || !rs || !w || !wp || !q || !sc) return R4D_NO(RAD_E_INVAL);
++    if (q->dtype != RAD_I8) return R4D_NO(RAD_E_DTYPE);
++    if (x->dtype != RAD_BF16 || rs->dtype != RAD_BF16 || (y && y->dtype != RAD_BF16))
++        return R4D_NO(RAD_E_DTYPE);
++    if (w->dtype != RAD_F32 && w->dtype != RAD_BF16) return R4D_NO(RAD_E_DTYPE);
++    if (wp->dtype != w->dtype) return R4D_NO(RAD_E_DTYPE);
++    if (x->rank != 2 || rs->rank != 2 || q->rank != 2 || sc->rank != 2)
++        return R4D_NO(RAD_E_SHAPE);
++    if (y && y->rank != 2) return R4D_NO(RAD_E_SHAPE);
++    const long long M = x->shape[0], K = x->shape[1];
++    if (M <= 0 || K <= 0) return R4D_NO(RAD_E_SHAPE);
++    const long long g0 = r4d_quant_act_fp8_group();
++    const long long grp = r4d_geti_or(a, "group", g0);
++    if (grp != R4D_I8_GROUP && grp != R4D_I8_GROUP_WIDE) return R4D_NO(RAD_E_SHAPE);
++    if (K % grp) return R4D_NO(RAD_E_SHAPE);
++    const long long nkb = K / grp;
++    if (r4d_numel(w) != K || r4d_numel(wp) != K) return R4D_NO(RAD_E_SHAPE);
++    if (rs->shape[0] != M || rs->shape[1] != K) return R4D_NO(RAD_E_SHAPE);
++    if (q->shape[0] != M || q->shape[1] != K) return R4D_NO(RAD_E_SHAPE);
++    if (sc->shape[0] != M || sc->shape[1] != nkb) return R4D_NO(RAD_E_SHAPE);
++    if (y && (y->shape[0] != M || y->shape[1] != K)) return R4D_NO(RAD_E_SHAPE);
++    const long long xp = r4d_row_pitch(x), rp = r4d_row_pitch(rs), qp = r4d_row_pitch(q),
++                    sp = r4d_row_pitch(sc);
++    const long long yp = y ? r4d_row_pitch(y) : 0;
++    if (xp < 0 || rp < 0 || qp < 0 || sp < 0 || yp < 0) return R4D_NO(RAD_E_STRIDE);
++    const int e = postnorm_add_had_quant_launch(
++        r4d_addr(x), r4d_addr(rs), r4d_addr(w), r4d_addr(wp), y ? r4d_addr(y) : 0,
++        r4d_addr(q), r4d_addr(sc), (int)M, (int)K, (float)r4d_getf(a, "eps", 1e-6),
++        (float)r4d_getf(a, "post_eps", 1e-6), (float)r4d_getf(a, "wadd", 0.0),
++        w->dtype == RAD_F32, (int)xp, (int)rp, (int)yp, (int)qp, (int)sp, (long)(uintptr_t)s,
++        (int)grp, r4d_geti_or(a, "chain", 0) != 0);
++    return e == 0 ? RAD_OK : RAD_E_SHAPE;
++}
++
+ /* The gate's activation: `act` by name overrides `mode` (libr4d's integer: 0 silu, 1 sigmoid,
+  * 2 none, 3 situ) when both are given. Returns -1 for an unknown name. */
+ static int act_mode(const RadArgs* a, int dflt) {
+diff --git a/libr4d/r4d_plugin.h b/libr4d/r4d_plugin.h
+index 7d3dc1f6..541c2b45 100644
+--- a/libr4d/r4d_plugin.h
++++ b/libr4d/r4d_plugin.h
+@@ -787,6 +787,7 @@ int r4d_rad_had_quant_act_i8g(const RadArgs*, RadStream);
+ int r4d_rad_quant_act_fp8   (const RadArgs*, RadStream);
+ int r4d_rad_rmsnorm_quant_fp8(const RadArgs*, RadStream);
+ int r4d_rad_rmsnorm_had_quant_i8g(const RadArgs*, RadStream);
++int r4d_rad_postnorm_add_rmsnorm_had_quant_i8g(const RadArgs*, RadStream);
+ int r4d_rad_gated_quant_fp8 (const RadArgs*, RadStream);
+ int r4d_rad_gated_had_quant_fp8(const RadArgs*, RadStream);
+ int r4d_rad_gated_had_quant_i8g(const RadArgs*, RadStream);
+@@ -1109,6 +1110,7 @@ int r4d_shape_quant_act_fp8      (const RadParam*, int, int operand, RadOpdDesc*
+ int r4d_shape_rmsnorm_quant_fp8  (const RadParam*, int, int operand, RadOpdDesc*);
+ int r4d_shape_gated_quant_fp8    (const RadParam*, int, int operand, RadOpdDesc*);
+ int r4d_shape_rmsnorm_had_quant_i8g (const RadParam*, int, int operand, RadOpdDesc*);
++int r4d_shape_postnorm_add_rmsnorm_had_quant_i8g (const RadParam*, int, int operand, RadOpdDesc*);
+ int r4d_shape_gated_had_quant_i8g   (const RadParam*, int, int operand, RadOpdDesc*);
+ int r4d_shape_gate_quant_fp8     (const RadParam*, int, int operand, RadOpdDesc*);
+ int r4d_shape_dflash_conv_had_quant_i8g(const RadParam*, int, int operand, RadOpdDesc*);
+diff --git a/libr4d/r4d_quant_args.h b/libr4d/r4d_quant_args.h
+index e2c50971..4b630ea8 100644
+--- a/libr4d/r4d_quant_args.h
++++ b/libr4d/r4d_quant_args.h
+@@ -16,6 +16,9 @@ enum { QF_X = 0, QF_Q = 1, QF_S = 2 };
+ /* The fused forms follow their int8 siblings (`rmsnorm_had_quant_i8`, `gated_had_quant_i8`)
+  * minus the rotation's operands, so switching activation format changes op names only. */
+ enum { RQ_X = 0, RQ_RES = 1, RQ_W = 2, RQ_Q = 3, RQ_S = 4, RQ_Y = 5 };
++/* postnorm_add_rmsnorm_had_quant_i8g: the delta, the residual (read and updated), the two gains
++ * (pre-norm `w`, post-norm `w_post`), and the rotated int8 pair plus optional bf16 norm output. */
++enum { PNH_X = 0, PNH_RES = 1, PNH_W = 2, PNH_Q = 3, PNH_S = 4, PNH_Y = 5, PNH_WP = 6 };
+ enum { GQ_GU = 0, GQ_Q = 1, GQ_S = 2, GQ_Y = 3 };
+ enum { TQ_G = 0, TQ_X = 1, TQ_Q = 2, TQ_S = 3, TQ_Y = 4 };
+ enum { SC_LOGITS = 0, SC_QUERY = 1, SC_U = 2, SC_DRAW = 3 };
+diff --git a/libr4d/r4d_rows.cpp b/libr4d/r4d_rows.cpp
+index e8b3644e..c1ab1f41 100644
+--- a/libr4d/r4d_rows.cpp
++++ b/libr4d/r4d_rows.cpp
+@@ -2221,6 +2221,16 @@ static const RadConstraint cHadQuantActFp8[] = {
+ static const RadConstraint cHadQuantActIq8r[] = {
+     C_DIV("n", R4D_I8_GROUP_WIDE), C_EQ("group", R4D_I8_GROUP_WIDE), C_IN("dtype", "bf16"),
+ };
++/* postnorm_add_rmsnorm_had_quant_i8g: the same two grids; the kernel stages the row in LDS, so
++ * n <= 28672 (56 KiB at bf16). */
++static const RadConstraint cPostnormAddHadQuantI8g[] = {
++    C_GE("M", 1), C_DIV("n", R4D_I8_GROUP), C_EQ("group", R4D_I8_GROUP), C_LE("n", 28672),
++    C_IN("dtype", "bf16"),
++};
++static const RadConstraint cPostnormAddHadQuantIq8r[] = {
++    C_GE("M", 1), C_DIV("n", R4D_I8_GROUP_WIDE), C_EQ("group", R4D_I8_GROUP_WIDE),
++    C_LE("n", 28672), C_IN("dtype", "bf16"),
++};
+ 
+ /* No bound on `seqs`: the declared value is a deployment maximum (rad-convert declares 256), and a
+  * row refusing it would not resolve at convert, leaving the op's weights out of the container. The
+@@ -5909,6 +5919,20 @@ ROW_DEV_NOTUNE("rmsnorm_had_quant_iq8r", "rmsnorm_had_quant_i8g", "quant",
+     "bf16 in, int8 out with an f32 scale per (row, 256 columns) and an optional bf16 out that receives the UNROTATED norm output",
+     R4D_PRIO_ONLY, cHadQuantActIq8r, r4d_rad_rmsnorm_had_quant_i8g, nullptr, nullptr, nullptr, r4d_shape_rmsnorm_had_quant_i8g),
+ 
++/* The single-rank sandwich junction: a branch's post-norm, the residual add it feeds, and the
++ * next pre-norm's Hadamard/int8 quantisation, in one kernel (Muse Glimmer TP1). */
++ROW_DEV_NOTUNE("postnorm_add_rmsnorm_had_quant_i8g", "postnorm_add_rmsnorm_had_quant_i8g", "quant",
++    "post-norm the delta, add it to the residual (written back), then the rotated int8 pre-norm, in one pass over the row",
++    "n a multiple of 128 (n <= 28672), group 128; bf16 delta and residual, f32 or bf16 gains; optional bf16 unrotated norm output",
++    "bf16 in, bf16 residual out, int8 codes and an f32 scale per (row, 128 columns); byte-identical to rmsnorm(w_post, post_eps) + add + rmsnorm_had_quant_i8g(w, eps, group 128)",
++    R4D_PRIO_ONLY, cPostnormAddHadQuantI8g, r4d_rad_postnorm_add_rmsnorm_had_quant_i8g, nullptr, nullptr, nullptr, r4d_shape_postnorm_add_rmsnorm_had_quant_i8g),
++
++ROW_DEV_NOTUNE("postnorm_add_rmsnorm_had_quant_iq8r", "postnorm_add_rmsnorm_had_quant_i8g", "quant",
++    "postnorm_add_rmsnorm_had_quant_i8g at IQ8R's 256-column group: each 128-wide half of the group rotated on its own, one int8 scale for the pair",
++    "n a multiple of 256 (n <= 28672) and group 256; otherwise as postnorm_add_rmsnorm_had_quant_i8g",
++    "bf16 in, bf16 residual out, int8 codes and an f32 scale per (row, 256 columns); byte-identical to rmsnorm(w_post, post_eps) + add + rmsnorm_had_quant_iq8r(w, eps)",
++    R4D_PRIO_ONLY, cPostnormAddHadQuantIq8r, r4d_rad_postnorm_add_rmsnorm_had_quant_i8g, nullptr, nullptr, nullptr, r4d_shape_postnorm_add_rmsnorm_had_quant_i8g),
++
+ ROW_DEV_NOTUNE("gated_quant_fp8", "gated_quant_fp8", "quant",
+     "an elementwise gated product and the fp8 activation quantiser in one pass; `act` silu is down_proj's input and sigmoid is a gated o_proj's",
+     "n a multiple of 4; the gated operand is [M][2n], gate then up; no reduction across the row, so no barrier; group 128; strides in elements",
+@@ -6920,6 +6944,8 @@ extern "C" int rad_kernel_chain(int i) {
+         "ar_rmsnorm_quant_i8", "ar_rmsnorm_quant_i8g", "ar_rmsnorm_quant_i8_4rank",
+         "ar_rmsnorm_had_quant_i8g", "ar_rmsnorm_had_quant_iq8r", "ar_rmsnorm_had_quant_iq8r_4rank",
+         "ar_rmsnorm_post_had_quant_iq8r", "ar_rmsnorm_post_had_quant_iq8r_4rank",
++        /* the single-rank sandwich norm junction (Muse Glimmer TP1), at both scale groups */
++        "postnorm_add_rmsnorm_had_quant_i8g", "postnorm_add_rmsnorm_had_quant_iq8r",
+         /* ...and its bf16 form (no quantiser) for the bf16 blocks' fold, at the same width */
+         "ar_rmsnorm_bf16",
+         "ar_mhc_post_collapse_rmsnorm_4rank", "ar_mhc_post_collapse_rmsnorm_4rank_ti8",
+diff --git a/libr4d/r4d_selftest.cpp b/libr4d/r4d_selftest.cpp
+index 99d58341..b2317000 100644
+--- a/libr4d/r4d_selftest.cpp
++++ b/libr4d/r4d_selftest.cpp
+@@ -18470,6 +18470,125 @@ static void add_rmsnorm_numeric(const Plugin& pl) {
+         }
+ }
+ 
++/* ---- postnorm_add_rmsnorm_had_quant_i8g, against rmsnorm + add + rmsnorm_had_quant_i8g ----
++ *
++ * One kernel computes a branch's post-norm at post_eps, the residual add into res (written back),
++ * the next pre-norm at eps and its rotated int8 quantiser. Byte-identical on the residual, codes,
++ * scales and optional unrotated bf16 output to the three-kernel chain, at both scale groups and
++ * with f32 and bf16 gains. */
++static void postnorm_add_had_quant_numeric(const Plugin& pl, const char* row_name, int64_t group) {
++    const RadKernelInfo* row = find(pl, row_name);
++    const RadKernelInfo* rn  = find(pl, "rmsnorm_bf16");
++    const RadKernelInfo* ad  = find(pl, "add_bf16");
++    const RadKernelInfo* rq  = find(pl, group == 256 ? "rmsnorm_had_quant_iq8r"
++                                                     : "rmsnorm_had_quant_i8g");
++    if (!row || !rn || !ad || !rq) {
++        ok((std::string(row_name) + " oracle rows absent").c_str(), false, "");
++        return;
++    }
++    const int64_t K = 4096;
++    const double eps = 1e-5, post_eps = 1e-8;
++    for (const int64_t M : { (int64_t)1, (int64_t)16, (int64_t)64, (int64_t)1024 }) {
++        const int64_t nkb = K / group;
++        for (int wform = 0; wform < 2; ++wform) {
++            const bool w_f32 = wform == 0;
++            const uint32_t wdt = w_f32 ? RAD_F32 : RAD_BF16;
++            std::vector<uint16_t> hx((size_t)M * K), hr((size_t)M * K);
++            std::vector<float> hwf((size_t)K), hwpf((size_t)K);
++            std::vector<uint16_t> hwb((size_t)K), hwpb((size_t)K);
++            for (int64_t i = 0; i < M; ++i)
++                for (int64_t c = 0; c < K; ++c) {
++                    const float m = std::ldexp(1.0f, (int)((c / 256) % 4) - 2);
++                    const float v = m * (0.037f * (float)((i * 29 + c * 13) % 71) - 1.3f);
++                    hx[(size_t)(i * K + c)] = h_to_bf16(c == (i * 37) % K ? v * 17.0f : v);
++                    hr[(size_t)(i * K + c)] = h_to_bf16(0.019f * (float)((i * 13 + c * 29) % 67) - 0.6f);
++                }
++            for (int64_t c = 0; c < K; ++c) {
++                hwf[(size_t)c] = 0.004f * (float)((c * 19) % 51) - 0.1f;
++                hwpf[(size_t)c] = 0.006f * (float)((c * 23 + 7) % 47) - 0.12f;
++                hwb[(size_t)c] = h_to_bf16(hwf[(size_t)c]);
++                hwpb[(size_t)c] = h_to_bf16(hwpf[(size_t)c]);
++            }
++            for (const int out_mode : { 0, 1 }) {
++                const size_t xb = (size_t)M * K * 2, sb = (size_t)M * nkb * 4;
++                void* d_x = dput(hx);
++                void* d_rref = dput(hr), *d_rf = dput(hr);
++                void* d_pv = dalloc(xb);
++                void* d_qref = dalloc((size_t)M * K), *d_qf = dalloc((size_t)M * K);
++                void* d_sref = dalloc(sb), *d_sf = dalloc(sb);
++                void* d_yref = dalloc(xb), *d_yf = dalloc(xb);
++                const size_t wb = (size_t)K * (w_f32 ? 4 : 2);
++                void* d_w = dalloc(wb), *d_wp = dalloc(wb);
++                if (!d_x || !d_rref || !d_rf || !d_pv || !d_qref || !d_qf || !d_sref || !d_sf ||
++                    !d_yref || !d_yf || !d_w || !d_wp) {
++                    ok((std::string(row_name) + " alloc").c_str(), false, "hipMalloc failed");
++                    dfree_all();
++                    return;
++                }
++                st_memcpy(d_w, w_f32 ? (const void*)hwf.data() : (const void*)hwb.data(), wb,
++                          hipMemcpyHostToDevice);
++                st_memcpy(d_wp, w_f32 ? (const void*)hwpf.data() : (const void*)hwpb.data(), wb,
++                          hipMemcpyHostToDevice);
++                const std::vector<RadParam> p_rn = {
++                    PI("M", M), PI("n", K), PF("eps", post_eps), PS("dtype", "bf16"),
++                    PF("wadd", 1.0) };
++                int rc = launch_row(rn, { T(d_x, RAD_BF16, { M, K }), T(d_wp, wdt, { K }),
++                                          T(d_pv, RAD_BF16, { M, K }) }, p_rn);
++                if (rc == RAD_OK)
++                    rc = launch_row(ad, { T(d_rref, RAD_BF16, { M, K }), T(d_pv, RAD_BF16, { M, K }),
++                                          T(d_rref, RAD_BF16, { M, K }) },
++                                    { PI("M", M), PI("n", K), PS("dtype", "bf16") });
++                if (rc == RAD_OK)
++                    rc = launch_row(rq, { T(d_rref, RAD_BF16, { M, K }), T(nullptr, RAD_BF16, {}),
++                                          T(d_w, wdt, { K }), T(d_qref, RAD_I8, { M, K }),
++                                          T(d_sref, RAD_F32, { M, nkb }),
++                                          out_mode ? T(d_yref, RAD_BF16, { M, K })
++                                                   : T(nullptr, RAD_BF16, {}) },
++                                    { PI("M", M), PI("n", K), PF("eps", eps), PI("group", group),
++                                      PS("dtype", "bf16"), PF("wadd", 1.0) });
++                if (rc == RAD_OK)
++                    rc = launch_row(row, { T(d_x, RAD_BF16, { M, K }), T(d_rf, RAD_BF16, { M, K }),
++                                           T(d_w, wdt, { K }), T(d_qf, RAD_I8, { M, K }),
++                                           T(d_sf, RAD_F32, { M, nkb }),
++                                           out_mode ? T(d_yf, RAD_BF16, { M, K })
++                                                    : T(nullptr, RAD_BF16, {}),
++                                           T(d_wp, wdt, { K }) },
++                                    { PI("M", M), PI("n", K), PF("eps", eps), PF("post_eps", post_eps),
++                                      PI("group", group), PS("dtype", "bf16"), PF("wadd", 1.0) });
++                const std::string what =
++                    std::string(row_name) + " M=" + std::to_string(M) + " n=" + std::to_string(K) +
++                    " group=" + std::to_string(group) + (w_f32 ? " f32" : " bf16") +
++                    (out_mode ? " out" : "");
++                if (rc != RAD_OK) {
++                    ok(what.c_str(), false, "rc=" + std::to_string(rc));
++                    dfree_all();
++                    continue;
++                }
++                const std::vector<uint16_t> rr = dget<uint16_t>(d_rref, (size_t)M * K);
++                const std::vector<uint16_t> rf = dget<uint16_t>(d_rf, (size_t)M * K);
++                const std::vector<uint8_t> qr = dget<uint8_t>(d_qref, (size_t)M * K);
++                const std::vector<uint8_t> qf = dget<uint8_t>(d_qf, (size_t)M * K);
++                const std::vector<float> sr = dget<float>(d_sref, (size_t)M * nkb);
++                const std::vector<float> sf = dget<float>(d_sf, (size_t)M * nkb);
++                int64_t br = 0, bq = 0, bs = 0, by = 0;
++                for (size_t i = 0; i < rr.size(); ++i) br += rr[i] != rf[i];
++                for (size_t i = 0; i < qr.size(); ++i) bq += qr[i] != qf[i];
++                for (size_t i = 0; i < sr.size(); ++i)
++                    bs += std::memcmp(&sr[i], &sf[i], sizeof(float)) != 0;
++                if (out_mode) {
++                    const std::vector<uint16_t> yr = dget<uint16_t>(d_yref, (size_t)M * K);
++                    const std::vector<uint16_t> yf = dget<uint16_t>(d_yf, (size_t)M * K);
++                    for (size_t i = 0; i < yr.size(); ++i) by += yr[i] != yf[i];
++                }
++                ok((what + " byte-identical").c_str(), br == 0 && bq == 0 && bs == 0 && by == 0,
++                   "res " + std::to_string(br) + ", q " + std::to_string(bq) + ", s " +
++                       std::to_string(bs) + ", y " + std::to_string(by));
++                dfree_all();
++            }
++        }
++    }
++}
++
+ /* ---- dflash_conv_had_quant_i8g, against dflash_conv + had_quant_act_i8g --------------------- */
+ static void dflash_conv_had_quant_i8g_numeric(const Plugin& pl) {
+     const RadKernelInfo* cv  = find(pl, "dflash_conv_t2_g16_bf16");
+@@ -44062,6 +44181,14 @@ static void device_phase(const Plugin& pl) {
+         if (!g_case) std::printf("\nadd_rmsnorm, against add then rmsnorm\n");
+         add_rmsnorm_numeric(pl);
+     }
++    if (sel("postnorm_add_rmsnorm_had_quant_i8g")) {
++        if (!g_case) std::printf("\npostnorm_add_rmsnorm_had_quant_i8g (group 128), against its chain\n");
++        postnorm_add_had_quant_numeric(pl, "postnorm_add_rmsnorm_had_quant_i8g", 128);
++    }
++    if (sel("postnorm_add_rmsnorm_had_quant_iq8r")) {
++        if (!g_case) std::printf("\npostnorm_add_rmsnorm_had_quant_iq8r (group 256), against its chain\n");
++        postnorm_add_had_quant_numeric(pl, "postnorm_add_rmsnorm_had_quant_iq8r", 256);
++    }
+     if (sel("dflash_conv_had_quant_i8g_bf16")) {
+         if (!g_case) std::printf("\ndflash_conv_had_quant_i8g, against dflash_conv + had_quant_act_i8g\n");
+         dflash_conv_had_quant_i8g_numeric(pl);
+diff --git a/tests/museglimmer_test.cpp b/tests/museglimmer_test.cpp
+index 7e0dd542..26423b0e 100644
+--- a/tests/museglimmer_test.cpp
++++ b/tests/museglimmer_test.cpp
+@@ -1625,7 +1625,12 @@ TEST(museglimmer_ct_serves_an_iq4r_v4_trunk) {
+                 auto v = step_checked(b, k.get(), rank, world);
+                 const auto is = issued_ops(b, *v[0]);
+                 CHECK_EQ(count_issued(is, "gemm_nt_q"), 56);
+-                CHECK_EQ(count_issued(is, "rmsnorm_had_quant_i8g"), 16);
++                /* At TP1 the 15 internal junctions fuse locally; at TP2 (group 128, no AR
++                 * junction) all 16 pre-norm quantisers stay separate. */
++                const int local = world == 1 ? 15 : 0;
++                CHECK_EQ(count_issued(is, "postnorm_add_rmsnorm_had_quant_i8g"), local);
++                CHECK_EQ(count_issued(is, "rmsnorm_had_quant_i8g"), 16 - local);
++                CHECK_EQ(count_issued(is, "ar_rmsnorm_post_had_quant_i8g"), 0);
+                 CHECK_EQ(count_issued(is, "gated_had_quant_i8g"), 8);
+                 CHECK_EQ(count_issued(is, "gate_had_quant_i8g"), 8);
+                 CHECK_EQ(count_issued(is, "had_quant_act_i8g"), 0);
+@@ -1933,22 +1938,27 @@ TEST(museglimmer_ct_serves_an_iq8r_trunk) {
+             CHECK_EQ((int64_t)lg->w[0], w_h(b, "output.weight"));
+             CHECK_EQ(find_w(b, "blk.0.attn_norm.weight")->d.dtype, (uint32_t)RAD_F32);
+ 
+-            /* Decode and a 200-row prefill issue every producer and GEMM once a layer.
+-             * At world 2, the 15 internal sandwich junctions fuse into
+-             * ar_rmsnorm_post_had_quant_i8g (leaving layer 0's pre-norm and the embed/last ARs). */
+-            for (int pass = 0; pass < 2; ++pass) {
+-                auto k = pass == 0 ? kit(b, { 1, 1, 1, 1 }, {}) : kit(b, {}, { 200 });
+-                auto v = step_checked(b, k.get(), rank, world);
+-                const std::vector<std::string> is = issued_ops(b, *v[0]);
+-                const int fused = world == 2 ? 15 : 0;
+-                CHECK_EQ(count_issued(is, "ar_rmsnorm_post_had_quant_i8g"), fused);
+-                CHECK_EQ(count_issued(is, "rmsnorm_had_quant_i8g"), 16 - fused);
+-                CHECK_EQ(count_issued(is, "gated_had_quant_i8g"), 8);
+-                CHECK_EQ(count_issued(is, "gate_had_quant_i8g"), 8);
+-                CHECK_EQ(count_issued(is, "had_quant_act_i8g"), 0);
+-                CHECK_EQ(count_issued(is, "gemm_nt_q"), 56);
+-                CHECK_EQ(count_issued(is, "all_reduce"), world > 1 ? 1 + 16 - fused : 0);
+-            }
++                /* Decode and a 200-row prefill issue every producer and GEMM once a layer.
++                 * At world 2, the 15 internal sandwich junctions fuse into
++                 * ar_rmsnorm_post_had_quant_i8g; at world 1 they fuse into
++                 * postnorm_add_rmsnorm_had_quant_i8g, leaving layer 0's pre-norm. */
++                for (int pass = 0; pass < 2; ++pass) {
++                    auto k = pass == 0 ? kit(b, { 1, 1, 1, 1 }, {}) : kit(b, {}, { 200 });
++                    auto v = step_checked(b, k.get(), rank, world);
++                    const std::vector<std::string> is = issued_ops(b, *v[0]);
++                    const int fused_ar = world == 2 ? 15 : 0;
++                    const int fused_local = world == 1 ? 15 : 0;
++                    CHECK_EQ(count_issued(is, "ar_rmsnorm_post_had_quant_i8g"), fused_ar);
++                    CHECK_EQ(count_issued(is, "postnorm_add_rmsnorm_had_quant_i8g"),
++                             fused_local);
++                    CHECK_EQ(count_issued(is, "rmsnorm_had_quant_i8g"),
++                             16 - fused_ar - fused_local);
++                    CHECK_EQ(count_issued(is, "gated_had_quant_i8g"), 8);
++                    CHECK_EQ(count_issued(is, "gate_had_quant_i8g"), 8);
++                    CHECK_EQ(count_issued(is, "had_quant_act_i8g"), 0);
++                    CHECK_EQ(count_issued(is, "gemm_nt_q"), 56);
++                    CHECK_EQ(count_issued(is, "all_reduce"), world > 1 ? 1 + 16 - fused_ar : 0);
++                }
+         }
+ }
+ 
+@@ -2027,6 +2037,167 @@ TEST(museglimmer_ct_iq8r_fuses_sandwich_junctions) {
+     CHECK_EQ(count_issued(is4p, "all_reduce"), 17);
+ }
+ 
++/* A measured IQ8R/bf16 mix: any trunk linear may stay plain bf16 beside the rotated ones. */
++std::vector<std::pair<std::string, RadEncoding>> muse_iq8r_mix_encs() {
++    const RadEncoding bf = rad_enc_plain(RAD_BF16);
++    std::vector<std::pair<std::string, RadEncoding>> v = {
++        { "blk.0.attn_q.", bf },       { "blk.1.ffn_gate_up.", bf }, { "blk.1.ffn_down.", bf },
++        { "blk.2.attn_q.", bf },       { "blk.2.attn_gate.", bf },   { "blk.2.attn_k.", bf },
++        { "blk.2.attn_v.", bf },       { "blk.2.attn_output.", bf }, { "blk.3.attn_k.", bf },
++        { "blk.3.attn_v.", bf } };
++    for (auto& e : muse_iq8r_encs()) v.push_back(e);
++    return v;
++}
++
++/* Single-rank sandwich fusion (world == 1): postnorm_add_rmsnorm_had_quant_i8g replaces
++ * post-norm + residual add + the next pre-norm's Hadamard quant on 15 junctions (every attn->FFN
++ * and FFN->next-attn, leaving layer 0's pre-attn norm and the last layer's unfused output norm),
++ * at both scale groups, with an env kill switch and clean fallback when undeclared. */
++struct ScopedFuseNormEnv {
++    const char* name = "RADIANCE_GLIMMER_FUSE_NORM";
++    std::string old;
++    bool had = false;
++    explicit ScopedFuseNormEnv(const char* v) {
++        const char* e = std::getenv(name);
++        had = e != nullptr;
++        if (had) old = e;
++        setenv(name, v, 1);
++    }
++    ~ScopedFuseNormEnv() {
++        if (had) setenv(name, old.c_str(), 1);
++        else unsetenv(name);
++    }
++};
++
++TEST(museglimmer_ct_fuses_the_single_rank_sandwich_norm) {
++    auto op_by_h = [](const RadBuilder& rb, rad_op h) -> const RecOp* {
++        return (h >= 1 && (size_t)h <= rb.ops.size()) ? &rb.ops[(size_t)h - 1] : nullptr;
++    };
++    {
++        ScopedFuseNormEnv on("1");
++        for (const bool iq8r : { true, false }) {
++            RadBuilder b;
++            b.encs = iq8r ? muse_iq8r_encs() : muse_iqr_v4_encs();
++            MetaKV mk = iq8r ? muse_meta_iq8r() : muse_meta_iqr_v4();
++            RadBuildCtx ctx = muse_ctx(0, 1);
++            REQUIRE_EQ(museglimmer_ct::declare(&b, mk.meta(), &ctx), RAD_OK);
++            const museglimmer_ct::Model& m = museglimmer_ct::g_model[rad_build_slot(&ctx)];
++            CHECK(m.fuse_local);
++            CHECK_EQ(count_op(b, "postnorm_add_rmsnorm_had_quant_i8g"), 15);
++            CHECK_EQ(count_op(b, "rmsnorm_had_quant_i8g"), 16);
++            const rad_buf hb = (rad_buf)b_h(b, "h"), xb = (rad_buf)b_h(b, "x");
++            const rad_buf hq = (rad_buf)b_h(b, "h.q8"), hs = (rad_buf)b_h(b, "h.s8");
++            for (size_t li = 0; li < m.layers.size(); ++li) {
++                const museglimmer_ct::Layer& lay = m.layers[li];
++                REQUIRE(lay.j_attn.op != 0);
++                const RecOp* a = op_by_h(b, lay.j_attn.op);
++                REQUIRE(a != nullptr);
++                CHECK_EQ(a->op, std::string("postnorm_add_rmsnorm_had_quant_i8g"));
++                CHECK_EQ(pint(a, "n"), 256);
++                CHECK_EQ(pint(a, "group"), iq8r ? 256 : 128);
++                CHECK(near(pflt(a, "eps"), 1e-5, 1e-9));
++                CHECK(near(pflt(a, "post_eps"), 1e-8, 1e-12));
++                CHECK(near(pflt(a, "wadd"), 1.0, 1e-12));
++                CHECK_EQ(a->reads.size(), (size_t)2);
++                CHECK_EQ(a->reads[0], hb);
++                CHECK_EQ(a->reads[1], xb);
++                REQUIRE_EQ(a->writes.size(), (size_t)3);
++                CHECK_EQ(a->writes[0], xb);
++                CHECK_EQ(a->writes[1], hq);
++                CHECK_EQ(a->writes[2], hs);
++                REQUIRE_EQ(a->w.size(), (size_t)2);
++                const std::string fn = "blk." + std::to_string(li) + ".ffn_norm.weight";
++                const std::string ap = "blk." + std::to_string(li) + ".attn_post.weight";
++                CHECK_EQ((int64_t)a->w[0], w_h(b, fn.c_str()));
++                CHECK_EQ((int64_t)a->w[1], w_h(b, ap.c_str()));
++                if (li + 1 == m.layers.size()) {
++                    CHECK_EQ(lay.j_ffn.op, (rad_op)0);   /* last layer's output norm stays unfused */
++                    continue;
++                }
++                REQUIRE(lay.j_ffn.op != 0);
++                const RecOp* f = op_by_h(b, lay.j_ffn.op);
++                REQUIRE(f != nullptr);
++                CHECK_EQ(f->op, std::string("postnorm_add_rmsnorm_had_quant_i8g"));
++                CHECK_EQ(f->reads[0], hb);
++                CHECK_EQ(f->reads[1], xb);
++                REQUIRE_EQ(f->writes.size(), (size_t)3);
++                CHECK_EQ(f->writes[0], xb);
++                CHECK_EQ(f->writes[1], hq);
++                CHECK_EQ(f->writes[2], hs);
++                const std::string nn = "blk." + std::to_string(li + 1) + ".attn_norm.weight";
++                const std::string fp = "blk." + std::to_string(li) + ".ffn_post.weight";
++                CHECK_EQ((int64_t)f->w[0], w_h(b, nn.c_str()));
++                CHECK_EQ((int64_t)f->w[1], w_h(b, fp.c_str()));
++            }
++            for (int pass = 0; pass < 2; ++pass) {
++                auto k = pass == 0 ? kit(b, { 1, 1, 1, 1 }, {}) : kit(b, {}, { 200 });
++                auto v = step_checked(b, k.get(), 0, 1);
++                const std::vector<std::string> is = issued_ops(b, *v[0]);
++                CHECK_EQ(count_issued(is, "postnorm_add_rmsnorm_had_quant_i8g"), 15);
++                CHECK_EQ(count_issued(is, "rmsnorm_had_quant_i8g"), 1);
++                CHECK_EQ(count_issued(is, "add"), 1);   /* last layer's unfused output add */
++                CHECK_EQ(count_issued(is, "ar_rmsnorm_post_had_quant_i8g"), 0);
++            }
++        }
++    }
++    {
++        ScopedFuseNormEnv off("0");
++        RadBuilder b;
++        b.encs = muse_iq8r_encs();
++        RadBuildCtx ctx = muse_ctx(0, 1);
++        REQUIRE_EQ(museglimmer_ct::declare(&b, muse_meta_iq8r().meta(), &ctx), RAD_OK);
++        const museglimmer_ct::Model& m = museglimmer_ct::g_model[rad_build_slot(&ctx)];
++        CHECK(!m.fuse_local);
++        CHECK_EQ(count_op(b, "postnorm_add_rmsnorm_had_quant_i8g"), 0);
++        CHECK_EQ(count_op(b, "rmsnorm_had_quant_i8g"), 16);
++        auto k = kit(b, { 1, 1, 1, 1 }, {});
++        auto v = step_checked(b, k.get(), 0, 1);
++        const std::vector<std::string> is = issued_ops(b, *v[0]);
++        CHECK_EQ(count_issued(is, "postnorm_add_rmsnorm_had_quant_i8g"), 0);
++        CHECK_EQ(count_issued(is, "rmsnorm_had_quant_i8g"), 16);
++        CHECK_EQ(count_issued(is, "add"), 16);
++    }
++    {
++        ScopedFuseNormEnv on("1");
++        RadBuilder b;
++        b.undeclared = { "postnorm_add_rmsnorm_had_quant_i8g" };
++        b.encs = muse_iq8r_encs();
++        RadBuildCtx ctx = muse_ctx(0, 1);
++        REQUIRE_EQ(museglimmer_ct::declare(&b, muse_meta_iq8r().meta(), &ctx), RAD_OK);
++        const museglimmer_ct::Model& m = museglimmer_ct::g_model[rad_build_slot(&ctx)];
++        CHECK(!m.fuse_local);
++        CHECK_EQ(count_op(b, "postnorm_add_rmsnorm_had_quant_i8g"), 0);
++        CHECK_EQ(count_op(b, "rmsnorm_had_quant_i8g"), 16);
++        auto k = kit(b, { 1, 1, 1, 1 }, {});
++        auto v = step_checked(b, k.get(), 0, 1);
++        const std::vector<std::string> is = issued_ops(b, *v[0]);
++        CHECK_EQ(count_issued(is, "postnorm_add_rmsnorm_had_quant_i8g"), 0);
++        CHECK_EQ(count_issued(is, "rmsnorm_had_quant_i8g"), 16);
++    }
++    {
++        /* Mixed rotated/plain trunk: 13 junctions fuse; layer 2 -> 3 writes the unrotated bf16
++         * plane because layer 3's k and v are plain bf16, while layer 0 -> 1 (all four attention
++         * inputs rotated) does not. */
++        ScopedFuseNormEnv on("1");
++        RadBuilder b;
++        b.encs = muse_iq8r_mix_encs();
++        RadBuildCtx ctx = muse_ctx(0, 1);
++        REQUIRE_EQ(museglimmer_ct::declare(&b, muse_meta_iq8r().meta(), &ctx), RAD_OK);
++        const museglimmer_ct::Model& m = museglimmer_ct::g_model[rad_build_slot(&ctx)];
++        CHECK(m.fuse_local);
++        CHECK_EQ(count_op(b, "postnorm_add_rmsnorm_had_quant_i8g"), 13);
++        const rad_buf hb = (rad_buf)b_h(b, "h");
++        const RecOp* f0 = op_by_h(b, m.layers[0].j_ffn.op);
++        const RecOp* f2 = op_by_h(b, m.layers[2].j_ffn.op);
++        REQUIRE(f0 != nullptr && f2 != nullptr);
++        CHECK(!in(f0->writes, hb));
++        CHECK(in(f2->writes, hb));
++        auto k = kit(b, { 1, 1, 1, 1 }, {});
++        auto v = step_checked(b, k.get(), 0, 1);
++        CHECK_EQ(count_issued(issued_ops(b, *v[0]), "postnorm_add_rmsnorm_had_quant_i8g"), 13);
++    }
++}
++
+ /* Where no loaded library declares the rotating norm or the rotating gated product (the CPU
+  * kernels), the plain norm and silu_mul run and the first linear reading each input quantises it
+  * with had_quant_act_i8g at group 256: q (gate, k and v read its pair), gate/up, o_proj and
+@@ -2113,18 +2284,6 @@ TEST(museglimmer_ct_refuses_a_mixed_or_malformed_iq8r_trunk) {
+     CHECK_EQ(declare_rc(muse_iq8r_encs(), muse_meta_quant().meta()), RAD_E_UNSUPPORTED);
+ }
+ 
+-/* A measured IQ8R/bf16 mix: any trunk linear may stay plain bf16 beside the rotated ones. */
+-std::vector<std::pair<std::string, RadEncoding>> muse_iq8r_mix_encs() {
+-    const RadEncoding bf = rad_enc_plain(RAD_BF16);
+-    std::vector<std::pair<std::string, RadEncoding>> v = {
+-        { "blk.0.attn_q.", bf },       { "blk.1.ffn_gate_up.", bf }, { "blk.1.ffn_down.", bf },
+-        { "blk.2.attn_q.", bf },       { "blk.2.attn_gate.", bf },   { "blk.2.attn_k.", bf },
+-        { "blk.2.attn_v.", bf },       { "blk.2.attn_output.", bf }, { "blk.3.attn_k.", bf },
+-        { "blk.3.attn_v.", bf } };
+-    for (auto& e : muse_iq8r_encs()) v.push_back(e);
+-    return v;
+-}
+-
+ TEST(museglimmer_ct_converts_an_iq8r_trunk_with_bf16_linears) {
+     const auto o_only = [] {
+         const RadEncoding bf = rad_enc_plain(RAD_BF16);
+@@ -2549,8 +2708,25 @@ TEST(muse_dflash2_serves_a_rotated_iqr_drafter) {
+     CHECK_EQ(cm.df2.cfg.act_g8, 128);
+     auto cv = run_draft_step(ct, 1, 0, 1);
+     for (const auto& pass : cv) CHECK(pass->step_fail.empty());
++    CHECK(cm.fuse_local);
++    CHECK_EQ(count_op(ct, "postnorm_add_rmsnorm_had_quant_i8g"), 15);
+     CHECK_EQ(count_issued(issued_ops(ct, *cv[0]), "gemm_nt_q"), 56);
++    CHECK_EQ(count_issued(issued_ops(ct, *cv[0]), "postnorm_add_rmsnorm_had_quant_i8g"), 15);
+     CHECK_EQ(count_issued(issued_ops(ct, *cv[2]), "gemm_nt_q"), 12);
++    /* The trunk taps layers 1 and 3; each reads the residual only after that layer's fused
++     * post-norm + add + next-norm junction has written the updated residual into x. */
++    int tap_casts = 0;
++    bool fused_seen = false;
++    for (const RecIssue& is : cv[0]->issues) {
++        const RecOp* o = ct.op_of(is.op);
++        if (!o) continue;
++        if (o->op == "postnorm_add_rmsnorm_had_quant_i8g") fused_seen = true;
++        if (o->op == "cast" && in(o->reads, (rad_buf)b_h(ct, "x"))) {
++            CHECK(fused_seen);
++            ++tap_casts;
++        }
++    }
++    CHECK_EQ(tap_casts, 2);
+ }
+ 
+ /* A drafter converted to block fp8 attention and MXFP4 MLPs (the grid of the NVFP4 release's
+diff --git a/abi/rad_op_schemas.h b/abi/rad_op_schemas.h
+index 57eb0e1c..ce54f21d 100644
+--- a/abi/rad_op_schemas.h
++++ b/abi/rad_op_schemas.h
+@@ -743,6 +743,7 @@ static const RadOperandSpec kRadSo_ar_wres_wr_hi8[] = { RAD_SO_IN("u"), RAD_SO_I
+ 
+ /* Anima flow_sampler op schema. */
+ static const RadOperandSpec kRadSo_343[] = { RAD_SO_IN("v"), RAD_SO_IN("sigma"), RAD_SO_IN("sigma_next"), RAD_SO_IN("sigma_prev"), RAD_SO_IN("sigma_prev2"), RAD_SO_IN("cfg"), RAD_SO_IN("pair"), RAD_SO_IN("lane"), RAD_SO_IN("flags"), RAD_SO_IN("seed"), RAD_SO_IN("sampler"), RAD_SO_IN("step"), RAD_SO_IN("cu_seqlens"), RAD_SO_IO("state"), RAD_SO_IO("hist"), RAD_SO_IOO("preview") };
++static const RadOperandSpec kRadSo_344[] = { RAD_SO_IN("q"), RAD_SO_IN("kv_cache"), RAD_SO_IN("block_table"), RAD_SO_IN("seqused"), RAD_SO_INO("k_descale"), RAD_SO_INO("v_descale"), RAD_SO_INO("cu_seqlens"), RAD_SO_OUT("out"), RAD_SO_IN("spec_parent"), RAD_SO_IN("gate"), RAD_SO_OUT("q8"), RAD_SO_OUT("q8_scale") };
+ static const RadOperandSpec kRadSo_pnh[] = { RAD_SO_IN("x"), RAD_SO_IO("residual"), RAD_SO_WGT("w"), RAD_SO_OUT("q"), RAD_SO_OUT("scale"), RAD_SO_OUTO("out_bf16"), RAD_SO_WGT("w_post") };
+ 
+ static const RadOpSchema kRadOpSchemas[] = {
+@@ -791,6 +792,7 @@ static const RadOpSchema kRadOpSchemas[] = {
+     { "attn_paged_rel", RAD_SCH_ARR(kRadSp_17), RAD_SCH_ARR(kRadSo_21), "attn_paged with a relative-position bias and a sink logit per query row and head. The bias of key j is r[i,h] . rel_proj[:, d] at d = pos_i - pos_j for 0 <= d < extent, else 0; it joins the score unscaled (logit = scale * q.k + bias). The sink joins the softmax's maximum and denominator with no value, and a row with no visible key is zero." },
+     { "attn_paged_sink", RAD_SCH_ARR(kRadSp_15), RAD_SCH_ARR(kRadSo_22), "attn_paged with `sinks` [n_head] f32, one logit a query head in the scaled-score domain: it joins the softmax's maximum and denominator, contributes no value, and so only shrinks the keys' weights (out = sum_j p_j v_j with p_j = exp(s_j) / (sum_k exp(s_k) + exp(sink)))." },
+     { "attn_paged_tree", RAD_SCH_ARR(kRadSp_15), RAD_SCH_ARR(kRadSo_20), "attn_paged over a tree verify (rad_drafter_tree): spec_parent[row] is -2 for an ordinary causal row, else the row's parent's index within its sequence's rows (-1 for the block's first row). Inside the block such a row sees itself and its ancestors only, and its window is measured from the block's first position plus its depth." },
++    { "attn_paged_tree_gate_had_quant", RAD_SCH_ARR(kRadSp_16), RAD_SCH_ARR(kRadSo_344), "attn_paged_tree_gate_had_quant folds gate_had_quant_i8g into a tree verify's split-KV merge: the merge un-rotates a rotated cache's row, gates it with sigmoid, rounds, writes the gated bf16 product to `out`, then runs the width-128 Hadamard and int8 quantiser into `q8` / `q8_scale`." },
+     { "attn_partial", RAD_SCH_ARR(kRadSp_245), RAD_SCH_ARR(kRadSo_275), "One segment of the decompressed chain's attention over a paged cache the segment reads through its own block table: the step's chunk (the scratch page, causal over its first rows) or one history block (non-causal); per-sequence visible lengths (seqused) and the f32 O/m/l partial written. head_dim 256, one query per kv head, block 16." },
+     { "attn_partial_merge", RAD_SCH_ARR(kRadSp_244), RAD_SCH_ARR(kRadSo_276), "The decompressed chain's running f32 O/m/l table absorbs one segment's partial in place: the online-softmax merge of the two m/l sets; block the same f32 O/m/l form." },
+     { "attn_prefix_self", RAD_SCH_ARR(kRadSp_18), RAD_SCH_ARR(kRadSo_23), "attention over two key sources: `seqused[s]` prefix positions in the paged cache and the step's own rows `k`/`v` beside `q`; self row i sees every prefix key and its own rows j <= i with `causal`, all of them without. `qk` \\\"i8\\\" with `k_i8` [tokens, kv_heads * head_dim] and `k_scale` [tokens, kv_heads] selects the int8 Q.K form: they are the own keys as quant_act_i8g writes them at group head_dim (scale amax/127, 1 for an all-zero row; code rint(clamp(x * (1/scale), +-127))), the query and each prefix key are quantised by the same rule per (row, head), and a score is the exact integer dot product times both scales. `k` is then not read for the own rows." },
+diff --git a/arch/museglimmer/museglimmer.cpp b/arch/museglimmer/museglimmer.cpp
+index cbf1142a..4ff658e7 100644
+--- a/arch/museglimmer/museglimmer.cpp
++++ b/arch/museglimmer/museglimmer.cpp
+@@ -61,6 +61,13 @@ static bool muse_fuse_norm() {
+     return !(flag && std::strcmp(flag, "0") == 0);
+ }
+ 
++/* Fused decode/tree attention + output gate + Hadamard/int8 quantisation, on unless explicitly
++ * disabled for an A/B (RADIANCE_GLIMMER_FUSE_GHQ=0). */
++static bool muse_fuse_ghq() {
++    const char* flag = std::getenv("RADIANCE_GLIMMER_FUSE_GHQ");
++    return !(flag && std::strcmp(flag, "0") == 0);
++}
++
+ static bool muse_tree_drafter(const RadModelMeta* meta) {
+     return muse_draft_is_dflash2(meta) && rad_meta_geti(meta, "draft.dflash_config.block_size", 0) == 16;
+ }
+@@ -220,6 +227,11 @@ struct Layer {
+     /* gate_had_quant_i8g over sigmoid(gate)*attn into m.a_attn's int8 pair, for a rotated
+      * o_proj only; 0 where the op does not resolve, and the BF16 gate below runs instead. */
+     rad_op op_gate_hq = 0;
++    /* The same gate and quantiser inside the split-KV merge (attn_paged_gate_had_quant) for
++     * decode and tree verify (attn_paged_tree_gate_had_quant); probe-only, so a library without
++     * them keeps the unfused pair. fuse_ghq_qmax bounds the query length the decode row serves. */
++    rad_op op_attn_ghq = 0, op_attn_tree_ghq = 0;
++    int64_t fuse_ghq_qmax = 0;
+     rad_op op_post = 0, op_add = 0;
+     rad_op op_fnorm = 0, op_act = 0, op_far = 0, op_fpost = 0, op_fadd = 0;
+ 
+@@ -894,6 +906,39 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
+                                   RAD_NOWEIGHTS),
+                                  {m.b_gate, m.b_attn},
+                                  {m.a_attn.q8, m.a_attn.s8, m.b_attn});
++        /* Fused decode/tree attention + gate + Hadamard/int8 quantiser. The merge epilogue's
++         * scale group is one head (128 columns): at IQ8R's 256-wide group a scale spans two
++         * heads, so that trunk keeps gate_had_quant_i8g. */
++        if (lay.op_gate_hq && m.rot_group == RAD_SCALE_GROUP && muse_fuse_ghq()) {
++            auto decl_ghq = [&](const char* name, int64_t hi) -> rad_op {
++                return rw(b, RAD_OP_OPT(b, name,
++                               RAD_PARAMS(RAD_RANGE("q_len", 1, hi),
++                                          RAD_INT("head_dim", g.head_dim), RAD_INT("gqa", g.gqa()),
++                                          RAD_INT("causal", 1),
++                                          RAD_INT("window", glob ? 0 : m.window),
++                                          RAD_INT("n_head", g.n_head),
++                                          RAD_INT("block_size", RAD_KV_BLOCK),
++                                          RAD_INT("max_seqs", g.max_seqs),
++                                          RAD_INT("max_ctx", g.max_ctx),
++                                          RAD_STR("q_dtype", g.dtype), RAD_STR("kv_dtype", kv_dt),
++                                          RAD_INT("group", m.rot_group),
++                                          RAD_STR("act", "sigmoid")),
++                               RAD_NOWEIGHTS),
++                          {m.b_q, m.b_gate}, {m.b_attn, m.a_attn.q8, m.a_attn.s8});
++            };
++            if (lay.op_attn && rad_op_declared(b, "attn_paged_gate_had_quant")) {
++                const int64_t hi = std::min<int64_t>(g.max_tok, 16);
++                lay.op_attn_ghq = decl_ghq("attn_paged_gate_had_quant", hi);
++                lay.fuse_ghq_qmax = lay.op_attn_ghq ? hi : 0;
++                if (!lay.op_attn_ghq && hi > 8) {
++                    lay.op_attn_ghq = decl_ghq("attn_paged_gate_had_quant", 8);
++                    lay.fuse_ghq_qmax = lay.op_attn_ghq ? 8 : 0;
++                }
++            }
++            if (m.tree && lay.op_attn_tree && rad_op_declared(b, "attn_paged_tree_gate_had_quant"))
++                lay.op_attn_tree_ghq = decl_ghq("attn_paged_tree_gate_had_quant",
++                                                std::min<int64_t>(g.max_tok, 16));
++        }
+         /* out = attn * sigmoid(gate): fused act_mul when declared, otherwise sigmoid + mul. */
+         if (!lay.op_gate_hq && rad_op_declared(b, "act_mul")) {
+             lay.op_gate_mul = rw(b, RAD_OP_OPT(b, "act_mul",
+@@ -1362,20 +1407,47 @@ static void step(RadCtx* c, const RadBatch* batch) {
+                         brows(m.b_attn, DT),
+                         praw(batch->spec_parent, RAD_I32, DT));
+         };
+-        if (tree_step && D == batch->n_seq) {
+-            tree_rows();
++        const bool tree_only = tree_step && D == batch->n_seq;
++        const bool tree_ghq = tree_only && l.op_attn_tree_ghq;
++        const bool dec_ghq = !tree_step && l.op_attn_ghq && batch->max_q_len <= l.fuse_ghq_qmax;
++        if (tree_only) {
++            if (tree_ghq)
++                RAD_ISSUE_N(c, l.op_attn_tree_ghq, qd,
++                            brows(m.b_q, DT), kv_cache(kg, (int)li),
++                            praw2(table, RAD_I32, D, pitch),
++                            praw(used, RAD_I32, D),
++                            RAD_NONE, RAD_NONE,
++                            praw(batch->cu_seqlens, RAD_I32, D + 1),
++                            brows(m.b_attn, DT),
++                            praw(batch->spec_parent, RAD_I32, DT),
++                            brows(m.b_gate, DT),
++                            brows(m.a_attn.q8, DT), brows(m.a_attn.s8, DT));
++            else
++                tree_rows();
+         } else {
+             /* The longest query length, not the token count, selects the attention band. */
+-            RAD_ISSUE_N(c, l.op_attn, batch->max_q_len,
+-                        brows(m.b_q, T), kv_cache(kg, (int)li),
+-                        praw2(table, RAD_I32, batch->n_seq, pitch),
+-                        praw(used, RAD_I32, batch->n_seq),
+-                        RAD_NONE, RAD_NONE,
+-                        praw(batch->cu_seqlens, RAD_I32, batch->n_seq + 1),
+-                        brows(m.b_attn, T));
++            if (dec_ghq)
++                RAD_ISSUE_N(c, l.op_attn_ghq, batch->max_q_len,
++                            brows(m.b_q, T), kv_cache(kg, (int)li),
++                            praw2(table, RAD_I32, batch->n_seq, pitch),
++                            praw(used, RAD_I32, batch->n_seq),
++                            RAD_NONE, RAD_NONE,
++                            praw(batch->cu_seqlens, RAD_I32, batch->n_seq + 1),
++                            brows(m.b_attn, T), brows(m.b_gate, T),
++                            brows(m.a_attn.q8, T), brows(m.a_attn.s8, T));
++            else
++                RAD_ISSUE_N(c, l.op_attn, batch->max_q_len,
++                            brows(m.b_q, T), kv_cache(kg, (int)li),
++                            praw2(table, RAD_I32, batch->n_seq, pitch),
++                            praw(used, RAD_I32, batch->n_seq),
++                            RAD_NONE, RAD_NONE,
++                            praw(batch->cu_seqlens, RAD_I32, batch->n_seq + 1),
++                            brows(m.b_attn, T));
+             if (tree_step) tree_rows();
+         }
+-        if (l.op_gate_hq) {
++        if (tree_ghq || dec_ghq) {
++            /* gate and quantiser ran in the attention merge */
++        } else if (l.op_gate_hq) {
+             RAD_ISSUE_N(c, l.op_gate_hq, T, brows(m.b_gate, T), brows(m.b_attn, T),
+                         brows(m.a_attn.q8, T), brows(m.a_attn.s8, T), brows(m.b_attn, T));
+         } else if (l.op_gate_mul) {
+diff --git a/docs/OPS.md b/docs/OPS.md
+index 8e6257c4..bf7bc963 100644
+--- a/docs/OPS.md
++++ b/docs/OPS.md
+@@ -104,6 +104,7 @@ Pointwise activations, residual/hyper-connection adds, norms, RoPE variants and
+ | `attn_paged_qrow` | `q_len`(range) `head_dim` `gqa` `block_size`/der `causal` `window` `q_dtype` `kv_dtype` `scale`:f64/opt `max_ctx`/opt `n_head`/opt `max_seqs`/opt `prefill_fp8`/opt | `q`, `kv_cache`, `block_table`, `seqused`, `k_descale`?, `v_descale`?, `cu_seqlens`? → `out` |
+ | `attn_paged_quant_i8` | `q_len`(range) `head_dim` `gqa` `block_size`/der `causal` `window` `q_dtype` `kv_dtype` `scale`:f64/opt `max_ctx`/opt `n_head`/opt `max_seqs`/opt `prefill_fp8`/opt | `q`, `kv_cache`, `block_table`, `seqused`, `k_descale`?, `v_descale`?, `cu_seqlens`? → `out`, `q8`, `q8_scale` |
+ | `attn_paged_tree` | `q_len`(range) `head_dim` `gqa` `block_size`/der `causal` `window` `q_dtype` `kv_dtype` `scale`:f64/opt `max_ctx`/opt `n_head`/opt `max_seqs`/opt `prefill_fp8`/opt | `q`, `kv_cache`, `block_table`, `seqused`, `k_descale`?, `v_descale`?, `cu_seqlens`? → `out`; `spec_parent` |
++| `attn_paged_tree_gate_had_quant` | `q_len`(range) `head_dim` `gqa` `block_size` `causal` `window` `q_dtype` `kv_dtype` `scale`:f64/opt `max_ctx`/opt `n_head`/opt `max_seqs`/opt:capacity `group` `act` | `q`, `kv_cache`, `block_table`, `seqused`, `k_descale`?, `v_descale`?, `cu_seqlens`? → `out`, `spec_parent`, `gate`, `q8`, `q8_scale` |
+ | `attn_paged_qrow_tree` | `q_len`(range) `head_dim` `gqa` `block_size`/der `causal` `window` `q_dtype` `kv_dtype` `scale`:f64/opt `max_ctx`/opt `n_head`/opt `max_seqs`/opt `prefill_fp8`/opt | `q`, `kv_cache`, `block_table`, `seqused`, `k_descale`?, `v_descale`?, `cu_seqlens`? → `out`; `spec_parent` |
+ | `attn_paged_ahead` | `q_len`(range) `head_dim` `gqa` `block_size`/der `causal` `window` `q_dtype` `kv_dtype` `scale`:f64/opt `max_ctx`/opt `n_head`/opt `max_seqs`/opt `prefill_fp8`/opt | `q`, `kv_cache`, `block_table`, `seqused`, `k_descale`?, `v_descale`?, `cu_seqlens`? → `out` |
+ | `attn_paged_qrow_ahead` | `q_len`(range) `head_dim` `gqa` `block_size`/der `causal` `window` `q_dtype` `kv_dtype` `scale`:f64/opt `max_ctx`/opt `n_head`/opt `max_seqs`/opt `prefill_fp8`/opt | `q`, `kv_cache`, `block_table`, `seqused`, `k_descale`?, `v_descale`?, `cu_seqlens`? → `out` |
+diff --git a/kernelcommon/rad_gpu_fuse.h b/kernelcommon/rad_gpu_fuse.h
+index 01b4efe0..f724042c 100644
+--- a/kernelcommon/rad_gpu_fuse.h
++++ b/kernelcommon/rad_gpu_fuse.h
+@@ -894,7 +894,9 @@ extern "C" int RAD_FUSE_FN(fuse_add_rmsnorm)(const RadParam* p, int n_p, uint64_
+  * band's query rows times the head count (a bound, which is how its shim reads it) and its `n` is
+  * `head_dim`. */
+ static int fuse_attn_paged_gate(const RadParam* p, int n_p, uint64_t present, int step,
+-                                RadFuseStep* out, const char* gate_op) {
++                                RadFuseStep* out, const char* gate_op,
++                                const char* attn_op = "attn_paged", int gate_opd = 8,
++                                bool tree = false) {
+     if (!out) return RAD_E_INVAL;
+     auto opt = [present](int i) { return opt_opd(present, i); };
+     const int64_t q_len = pi(p, n_p, "q_len"), nh = pi(p, n_p, "n_head");
+@@ -902,19 +904,20 @@ static int fuse_attn_paged_gate(const RadParam* p, int n_p, uint64_t present, in
+     if (q_len <= 0 || nh <= 0 || hd <= 0 || seqs <= 0) return RAD_E_UNSUPPORTED;
+     switch (step) {
+     case 0: {
+-        Step s(out, "attn_paged");
++        Step s(out, attn_op);
+         s.mirror(p, n_p, "q_len").mirror(p, n_p, "head_dim").mirror(p, n_p, "gqa")
+          .mirror(p, n_p, "block_size").mirror(p, n_p, "causal").mirror(p, n_p, "window")
+          .mirror(p, n_p, "q_dtype").mirror(p, n_p, "kv_dtype").mirror_opt(p, n_p, "scale")
+          .mirror_opt(p, n_p, "max_ctx").mirror_opt(p, n_p, "n_head")
+          .mirror_opt(p, n_p, "max_seqs");
+-        return s.wire({ 0, 1, 2, 3, opt(4), opt(5), opt(6), 7 });
++        return tree ? s.wire({ 0, 1, 2, 3, opt(4), opt(5), opt(6), 7, 8 })
++                    : s.wire({ 0, 1, 2, 3, opt(4), opt(5), opt(6), 7 });
+     }
+     case 1: {
+         Step s(out, gate_op);
+         s.pint("M", (long long)(seqs * q_len * nh)).pint("n", (long long)hd)
+          .mirror(p, n_p, "group").pstr("dtype", "bf16").mirror(p, n_p, "act");
+-        return s.wire({ 8, 7, 9, 10, 7 });   /* gate, x, q, scale, out_bf16 */
++        return s.wire({ gate_opd, 7, gate_opd + 1, gate_opd + 2, 7 });   /* gate, x, q, scale, out_bf16 */
+     }
+     default:
+         return RAD_E_NOTFOUND;
+@@ -929,6 +932,14 @@ extern "C" int RAD_FUSE_FN(fuse_attn_paged_gate_had_quant)(const RadParam* p, in
+                                                   int step, RadFuseStep* out) {
+     return fuse_attn_paged_gate(p, n_p, present, step, out, "gate_had_quant_i8g");
+ }
++/* attn_paged_tree_gate_had_quant -- the tree verify (spec_parent at operand 8) followed by
++ * gate_had_quant_i8g over the merged rows (gate, q8, q8_scale at 9, 10, 11). */
++extern "C" int RAD_FUSE_FN(fuse_attn_paged_tree_gate_had_quant)(const RadParam* p, int n_p,
++                                                       uint64_t present, int step,
++                                                       RadFuseStep* out) {
++    return fuse_attn_paged_gate(p, n_p, present, step, out, "gate_had_quant_i8g",
++                                "attn_paged_tree", 9, true);
++}
+ #endif /* !RAD_FUSE_GEN_ONLY */
+ 
+ /* ==========================================================================================
+diff --git a/libr4d/r4d_attn_decode_h256_gqa6.hip b/libr4d/r4d_attn_decode_h256_gqa6.hip
+index 25d8707d..f824f7d1 100644
+--- a/libr4d/r4d_attn_decode_h256_gqa6.hip
++++ b/libr4d/r4d_attn_decode_h256_gqa6.hip
+@@ -1503,10 +1503,15 @@ static inline long r4d_decode_scratch(const R4DArgs* a, int splits, int opt) {
+ // 256 where the unit raises MAX_ROWS: eight or sixteen waves), and the full-attention legs' merge
+ // constants (two rows a block, the wave form from 256 rows).
+ // Returns 0, a negative code for a shape it does not serve, or -100 - hipError_t.
+-template <int HEAD_DIM, int GQA, int OPT, int KVP, int MAX_ROWS = 64>
+-static int r4d_decode_launch_win(const R4DArgs* a, hipStream_t s) {
++template <int HEAD_DIM, int GQA, int OPT, int KVP, int MAX_ROWS = 64, bool GATED = false>
++static int r4d_decode_launch_win(const R4DArgs* a, hipStream_t s,
++                                 const R4DGateQuant* gq = nullptr) {
+     constexpr int TILE = 16, BS = 16, JPB = 2, VECMIN = 256, PF16 = (OPT & O_PF16) ? 1 : 0;
+     if (a->head_dim != HEAD_DIM || a->block_size != BS) return -1;
++    if constexpr (GATED) {
++        /* Only the rotated int8 codes (GQ 3) are instantiated: the windowed ghq rows' quantiser. */
++        if (!gq || !gq->rot) return -6;
++    }
+     if (a->q_heads / a->kv_heads != GQA) return -2;
+     const int rows = a->q_len * GQA;
+     if (rows > MAX_ROWS) return -4;
+@@ -1540,18 +1545,39 @@ static int r4d_decode_launch_win(const R4DArgs* a, hipStream_t s) {
+     if (e != hipSuccess) return -100 - (int)e;
+ 
+     const int jobs3 = r4d_q_total(*a) * a->q_heads;
+-    if (splits <= 64 && jobs3 >= VECMIN && a->chain)
+-        hipLaunchKernelGGL((r4dchain_attn_splitkv_combine_vec<HEAD_DIM, 4, PF16, JPB, 1>),
+-                           dim3((jobs3 + JPB - 1) / JPB), dim3(32 * JPB), 0, s, *a, splits, TILE);
+-    else if (splits <= 64 && jobs3 >= VECMIN)
+-        hipLaunchKernelGGL((r4d_attn_splitkv_combine_vec_kernel<HEAD_DIM, 4, PF16, JPB, 1>),
+-                           dim3((jobs3 + JPB - 1) / JPB), dim3(32 * JPB), 0, s, *a, splits, TILE);
+-    else if (a->chain)
+-        hipLaunchKernelGGL((r4dchain_attn_splitkv_combine<HEAD_DIM, 4, PF16, 1>), dim3(jobs3),
+-                           dim3(HEAD_DIM), splits * sizeof(float), s, *a, splits, TILE);
+-    else
+-        hipLaunchKernelGGL((r4d_attn_splitkv_combine_kernel<HEAD_DIM, 4, PF16, 1>), dim3(jobs3),
+-                           dim3(HEAD_DIM), splits * sizeof(float), s, *a, splits, TILE);
++    if constexpr (GATED) {
++        /* gate_had_quant_i8g's epilogue in the merge: the gated bf16 product stays in `out`, its
++         * width-128 Hadamard and int8 codes go to q8 / q8_scale. */
++        if (splits <= 64 && jobs3 >= VECMIN && a->chain)
++            hipLaunchKernelGGL((r4dchain_attn_splitkv_combine_vec_gq<HEAD_DIM, 4, PF16, JPB, 1, 3>),
++                               dim3((jobs3 + JPB - 1) / JPB), dim3(32 * JPB), 0, s, *a, splits, TILE,
++                               *gq);
++        else if (splits <= 64 && jobs3 >= VECMIN)
++            hipLaunchKernelGGL((r4d_attn_splitkv_combine_vec_gq_kernel<HEAD_DIM, 4, PF16, JPB, 1, 3>),
++                               dim3((jobs3 + JPB - 1) / JPB), dim3(32 * JPB), 0, s, *a, splits, TILE,
++                               *gq);
++        else if (a->chain)
++            hipLaunchKernelGGL((r4dchain_attn_splitkv_combine_gq<HEAD_DIM, 4, PF16, 1, 3>),
++                               dim3(jobs3), dim3(HEAD_DIM), splits * sizeof(float), s, *a, splits,
++                               TILE, *gq);
++        else
++            hipLaunchKernelGGL((r4d_attn_splitkv_combine_gq_kernel<HEAD_DIM, 4, PF16, 1, 3>),
++                               dim3(jobs3), dim3(HEAD_DIM), splits * sizeof(float), s, *a, splits,
++                               TILE, *gq);
++    } else {
++        if (splits <= 64 && jobs3 >= VECMIN && a->chain)
++            hipLaunchKernelGGL((r4dchain_attn_splitkv_combine_vec<HEAD_DIM, 4, PF16, JPB, 1>),
++                               dim3((jobs3 + JPB - 1) / JPB), dim3(32 * JPB), 0, s, *a, splits, TILE);
++        else if (splits <= 64 && jobs3 >= VECMIN)
++            hipLaunchKernelGGL((r4d_attn_splitkv_combine_vec_kernel<HEAD_DIM, 4, PF16, JPB, 1>),
++                               dim3((jobs3 + JPB - 1) / JPB), dim3(32 * JPB), 0, s, *a, splits, TILE);
++        else if (a->chain)
++            hipLaunchKernelGGL((r4dchain_attn_splitkv_combine<HEAD_DIM, 4, PF16, 1>), dim3(jobs3),
++                               dim3(HEAD_DIM), splits * sizeof(float), s, *a, splits, TILE);
++        else
++            hipLaunchKernelGGL((r4d_attn_splitkv_combine_kernel<HEAD_DIM, 4, PF16, 1>), dim3(jobs3),
++                               dim3(HEAD_DIM), splits * sizeof(float), s, *a, splits, TILE);
++    }
+     e = hipGetLastError();
+     return e == hipSuccess ? 0 : -100 - (int)e;
+ }
+diff --git a/libr4d/r4d_attn_gate_quant.h b/libr4d/r4d_attn_gate_quant.h
+new file mode 100644
+index 00000000..688b8ea5
+--- /dev/null
++++ b/libr4d/r4d_attn_gate_quant.h
+@@ -0,0 +1,67 @@
++// r4d_attn_gate_quant.h -- host-side reader of the gate, codes and scales operands of
++// attn_paged_gate_quant / attn_paged_gate_had_quant and attn_paged_tree_gate_had_quant.
++//
++// Included after r4d_attn_decode_h256_gqa6.hip (struct R4DGateQuant) and r4d_attn_args.h.
++// The gate is a [T, n_head, head_dim] column view or a flat [T, q_dim] row of the [q|gate]
++// projection; its (token, head) rows are one pitch apart.
++#ifndef R4D_ATTN_GATE_QUANT_H
++#define R4D_ATTN_GATE_QUANT_H
++
++#include "r4d.h"
++#include "r4d_attn_args.h"
++
++/* attn_paged_gate_quant's first extra operand; attn_paged_tree_gate_had_quant inserts the tree's
++ * `spec_parent` at AP_OUT + 1 and moves the gate to AP_OUT + 2. */
++enum { R4D_AP_GQ_G = AP_OUT + 1, R4D_AP_GQ_Q, R4D_AP_GQ_S };
++
++static inline long long r4d_gq_row_pitch(const RadTensor* t, long long width) {
++    if (!t || t->rank < 1) return -1;
++    if (t->shape[t->rank - 1] != width) return r4d_contig(t) ? width : -1;
++    if (t->stride[t->rank - 1] != 1) return -1;
++    if (t->rank == 1) return width;
++    for (int i = (int)t->rank - 2; i >= 1; --i)
++        if (t->stride[i - 1] != t->shape[i] * t->stride[i]) return -1;
++    return t->stride[t->rank - 2];
++}
++
++/* `rot`: attn_paged_gate_had_quant, whose codes are in the rotated domain.
++ * `gate_opd`: operand index of the gate (R4D_AP_GQ_G, or AP_OUT + 2 for a tree verify). */
++static inline int r4d_attn_gate_quant_args(const RadArgs* a, const R4DArgs& r, R4DGateQuant* gq,
++                                           bool rot = false, int gate_opd = R4D_AP_GQ_G) {
++    const RadTensor* g = r4d_opt(a, gate_opd);
++    const RadTensor* q = r4d_opt(a, gate_opd + 1);
++    const RadTensor* s = r4d_opt(a, gate_opd + 2);
++    if (!g || !q || !s) return R4D_NO(RAD_E_INVAL);
++    /* The codes' dtype picks the quantiser: E4M3, or int8 for an int8 out projection. */
++    if (g->dtype != RAD_BF16 || (q->dtype != RAD_F8E4M3 && q->dtype != RAD_I8) ||
++        s->dtype != RAD_F32)
++        return R4D_NO(RAD_E_DTYPE);
++    if (rot && q->dtype != RAD_I8) return R4D_NO(RAD_E_DTYPE);
++    const char* act = r4d_gets(a, "act");
++    if (!act || std::strcmp(act, "sigmoid")) return R4D_NO(RAD_E_UNSUPPORTED);
++    if (r4d_geti_or(a, "group", kGqGroup) != kGqGroup) return R4D_NO(RAD_E_SHAPE);
++    const long long n = r.head_dim;
++    if (n % kGqGroup) return R4D_NO(RAD_E_SHAPE);
++    const long long nkb  = n / kGqGroup;
++    const long long rows = (long long)r4d_q_total(r) * r.q_heads;
++    if (r4d_numel(g) < rows * n || r4d_numel(q) < rows * n || r4d_numel(s) < rows * nkb)
++        return R4D_NO(RAD_E_SHAPE);
++    const long long gp = r4d_gq_row_pitch(g, n), qp = r4d_gq_row_pitch(q, n),
++                    sp = r4d_gq_row_pitch(s, nkb);
++    if (gp < 0 || qp < 0 || sp < 0) return R4D_NO(RAD_E_STRIDE);
++    /* The vector merge reads a lane's gate in one 16-byte access and stores its codes in one
++     * 8-byte access. */
++    if ((r4d_addr(g) & 15) || (gp % 8) || (r4d_addr(q) & 7) || (qp % 8))
++        return R4D_NO(RAD_E_STRIDE);
++    gq->g    = (const uint16_t*)r4d_addr(g);
++    gq->q    = (uint8_t*)r4d_addr(q);
++    gq->s    = (float*)r4d_addr(s);
++    gq->g_ld = (unsigned)gp;
++    gq->q_ld = (unsigned)qp;
++    gq->s_ld = (unsigned)sp;
++    gq->i8   = q->dtype == RAD_I8 ? 1 : 0;
++    gq->rot  = rot ? 1 : 0;
++    return RAD_OK;
++}
++
++#endif /* R4D_ATTN_GATE_QUANT_H */
+diff --git a/libr4d/r4d_attn_paged_gqa8.hip b/libr4d/r4d_attn_paged_gqa8.hip
+index ad07ec2b..fb10eb37 100644
+--- a/libr4d/r4d_attn_paged_gqa8.hip
++++ b/libr4d/r4d_attn_paged_gqa8.hip
+@@ -31,6 +31,7 @@ using std::max;
+ #include "r4d_attn_decode_h256_gqa6.hip"
+ #include "r4d_attn_prefill_split.h"
+ #include "rad_kv_i4r.h"   /* the rotated int4 cache's ablation switch (rad_kv_i4r_rot_mask) */
++#include "r4d_attn_gate_quant.h"
+ 
+ #define CHK8() do { hipError_t e_ = hipGetLastError(); if (e_ != hipSuccess) return -100 - (int)e_; } while (0)
+ 
+@@ -624,57 +625,7 @@ static int g8_decode_common(const RadArgs* a, R4DArgs* r, int head_dim, long lon
+ 
+ #if R4D_ATTN_H256 || (R4D_ATTN_H128 && R4D_ATTN_GQA == 16)
+ /* ---- attn_paged_gate_quant: attn_paged's eight operands, then the gate, codes and scales.
+- * The gate is a [T, n_head, head_dim] column view of the [q|gate] projection; its (token, head)
+- * rows are one pitch apart only if the view narrowed the last axis alone. */
+-enum { AP_GQ_G = AP_OUT + 1, AP_GQ_Q, AP_GQ_S };
+-
+-static long long gq_row_pitch(const RadTensor* t, long long width) {
+-    if (!t || t->rank < 1) return -1;
+-    if (t->shape[t->rank - 1] != width) return r4d_contig(t) ? width : -1;
+-    if (t->stride[t->rank - 1] != 1) return -1;
+-    if (t->rank == 1) return width;
+-    for (int i = (int)t->rank - 2; i >= 1; --i)
+-        if (t->stride[i - 1] != t->shape[i] * t->stride[i]) return -1;
+-    return t->stride[t->rank - 2];
+-}
+-
+-/* `rot`: attn_paged_gate_had_quant, whose codes are in the rotated domain. */
+-static int g8_gate_quant_args(const RadArgs* a, const R4DArgs& r, R4DGateQuant* gq,
+-                              bool rot = false) {
+-    const RadTensor* g = r4d_opt(a, AP_GQ_G);
+-    const RadTensor* q = r4d_opt(a, AP_GQ_Q);
+-    const RadTensor* s = r4d_opt(a, AP_GQ_S);
+-    if (!g || !q || !s) return R4D_NO(RAD_E_INVAL);
+-    /* The codes' dtype picks the quantiser: E4M3, or int8 for an int8 out projection. */
+-    if (g->dtype != RAD_BF16 || (q->dtype != RAD_F8E4M3 && q->dtype != RAD_I8) ||
+-        s->dtype != RAD_F32)
+-        return R4D_NO(RAD_E_DTYPE);
+-    if (rot && q->dtype != RAD_I8) return R4D_NO(RAD_E_DTYPE);
+-    const char* act = r4d_gets(a, "act");
+-    if (!act || std::strcmp(act, "sigmoid")) return R4D_NO(RAD_E_UNSUPPORTED);
+-    if (r4d_geti_or(a, "group", kGqGroup) != kGqGroup) return R4D_NO(RAD_E_SHAPE);
+-    const long long n = r.head_dim;
+-    if (n % kGqGroup) return R4D_NO(RAD_E_SHAPE);
+-    const long long nkb  = n / kGqGroup;
+-    const long long rows = (long long)r4d_q_total(r) * r.q_heads;
+-    if (r4d_numel(g) < rows * n || r4d_numel(q) < rows * n || r4d_numel(s) < rows * nkb)
+-        return R4D_NO(RAD_E_SHAPE);
+-    const long long gp = gq_row_pitch(g, n), qp = gq_row_pitch(q, n), sp = gq_row_pitch(s, nkb);
+-    if (gp < 0 || qp < 0 || sp < 0) return R4D_NO(RAD_E_STRIDE);
+-    /* The vector merge reads a lane's gate in one 16-byte access and stores its codes in one
+-     * 8-byte access. */
+-    if ((r4d_addr(g) & 15) || (gp % 8) || (r4d_addr(q) & 7) || (qp % 8))
+-        return R4D_NO(RAD_E_STRIDE);
+-    gq->g    = (const uint16_t*)r4d_addr(g);
+-    gq->q    = (uint8_t*)r4d_addr(q);
+-    gq->s    = (float*)r4d_addr(s);
+-    gq->g_ld = (unsigned)gp;
+-    gq->q_ld = (unsigned)qp;
+-    gq->s_ld = (unsigned)sp;
+-    gq->i8   = q->dtype == RAD_I8 ? 1 : 0;
+-    gq->rot  = rot ? 1 : 0;
+-    return RAD_OK;
+-}
++ * The operand reader is r4d_attn_gate_quant.h, shared with the windowed and tree units. */
+ #endif
+ 
+ #if R4D_ATTN_H256
+@@ -692,7 +643,7 @@ extern "C" int GQ_SYM(r4d_rad_attn_decode_gq_h256_gqa, _bf16)(const RadArgs* a,
+     const int rc = g8_decode_common(a, &r, 256);
+     if (rc != RAD_OK) return rc;
+     R4DGateQuant gq{};
+-    const int gc = g8_gate_quant_args(a, r, &gq);
++    const int gc = r4d_attn_gate_quant_args(a, r, &gq);
+     if (gc != RAD_OK) return gc;
+     return g8_decode_launch<256, 1>(&r, stream, &gq);
+ }
+@@ -709,7 +660,7 @@ extern "C" int GQ_SYM(r4d_rad_attn_decode_ghq_h256_gqa, _bf16)(const RadArgs* a,
+     const int rc = g8_decode_common(a, &r, 256);
+     if (rc != RAD_OK) return rc;
+     R4DGateQuant gq{};
+-    const int gc = g8_gate_quant_args(a, r, &gq, true);
++    const int gc = r4d_attn_gate_quant_args(a, r, &gq, true);
+     if (gc != RAD_OK) return gc;
+     return g8_decode_launch<256, 1>(&r, stream, &gq);
+ }
+@@ -821,7 +772,7 @@ extern "C" int GQ_SYM(r4d_rad_attn_decode_ghq_h128_gqa, _bf16)(const RadArgs* a,
+     const int rc = g8_decode_common(a, &r, 128);
+     if (rc != RAD_OK) return rc;
+     R4DGateQuant gq{};
+-    const int gc = g8_gate_quant_args(a, r, &gq, true);
++    const int gc = r4d_attn_gate_quant_args(a, r, &gq, true);
+     if (gc != RAD_OK) return gc;
+     return g8_decode_launch<128, 1>(&r, stream, &gq);
+ }
+@@ -830,10 +781,38 @@ extern "C" int GQ_SYM(r4d_rad_attn_decode_ghq_h128_gqa, _i8)(const RadArgs* a, R
+     const int rc = g8_decode_common(a, &r, 128, 2 * 128 + 4);
+     if (rc != RAD_OK) return rc;
+     R4DGateQuant gq{};
+-    const int gc = g8_gate_quant_args(a, r, &gq, true);
++    const int gc = r4d_attn_gate_quant_args(a, r, &gq, true);
+     if (gc != RAD_OK) return gc;
+     return g8_decode_launch<128, 0, O_KVI8>(&r, stream, &gq);
+ }
++/* The rotated int4/int6 caches (Glimmer's full layers): the merge un-rotates each row before
++ * the gate, then runs gate_had_quant_i8g's width-128 Hadamard and int8 quantiser. */
++extern "C" int GQ_SYM(r4d_rad_attn_decode_ghq_h128_gqa, _i4r)(const RadArgs* a, RadStream stream) {
++    R4DArgs r;
++    const int rc = g8_decode_common(a, &r, 128, 132);
++    if (rc != RAD_OK) return rc;
++    r.i4r_rot = rad_kv_i4r_rot_mask();
++#if G8_QUEST
++    r4d_quest::r4d_glimmer_quest_prepare(&r, stream, 4);
++#endif
++    R4DGateQuant gq{};
++    const int gc = r4d_attn_gate_quant_args(a, r, &gq, true);
++    if (gc != RAD_OK) return gc;
++    return g8_decode_launch<128, 0, O_KVI4R>(&r, stream, &gq);
++}
++extern "C" int GQ_SYM(r4d_rad_attn_decode_ghq_h128_gqa, _i6r)(const RadArgs* a, RadStream stream) {
++    R4DArgs r;
++    const int rc = g8_decode_common(a, &r, 128, 196);
++    if (rc != RAD_OK) return rc;
++    r.i4r_rot = rad_kv_i4r_rot_mask();
++#if G8_QUEST
++    r4d_quest::r4d_glimmer_quest_prepare(&r, stream, 6);
++#endif
++    R4DGateQuant gq{};
++    const int gc = r4d_attn_gate_quant_args(a, r, &gq, true);
++    if (gc != RAD_OK) return gc;
++    return g8_decode_launch<128, 0, O_KVI6R>(&r, stream, &gq);
++}
+ #endif
+ #endif
+ 
+@@ -876,7 +855,7 @@ extern "C" int GQ_SYM(r4d_rad_attn_decode_gq_h256_gqa, _##TAG)(const RadArgs* a,
+     if (rc != RAD_OK) return rc;                                                               \
+     r.i4r_rot = ((XOPT) & O_I4R) ? rad_kv_i4r_rot_mask() : 0;                                  \
+     R4DGateQuant gq{};                                                                         \
+-    const int gc = g8_gate_quant_args(a, r, &gq);                                              \
++    const int gc = r4d_attn_gate_quant_args(a, r, &gq);                                              \
+     if (gc != RAD_OK) return gc;                                                               \
+     return g8_decode_launch<256, 0, (XOPT)>(&r, stream, &gq);                                  \
+ }                                                                                              \
+@@ -894,7 +873,7 @@ extern "C" int GQ_SYM(r4d_rad_attn_decode_ghq_h256_gqa, _##TAG)(const RadArgs* a
+     if (rc != RAD_OK) return rc;                                                               \
+     r.i4r_rot = ((XOPT) & O_I4R) ? rad_kv_i4r_rot_mask() : 0;                                  \
+     R4DGateQuant gq{};                                                                         \
+-    const int gc = g8_gate_quant_args(a, r, &gq, true);                                        \
++    const int gc = r4d_attn_gate_quant_args(a, r, &gq, true);                                        \
+     if (gc != RAD_OK) return gc;                                                               \
+     return g8_decode_launch<256, 0, (XOPT)>(&r, stream, &gq);                                  \
+ }
+diff --git a/libr4d/r4d_attn_paged_h128_gqa16.hip b/libr4d/r4d_attn_paged_h128_gqa16.hip
+index 620a7ac9..789ae88a 100644
+--- a/libr4d/r4d_attn_paged_h128_gqa16.hip
++++ b/libr4d/r4d_attn_paged_h128_gqa16.hip
+@@ -38,7 +38,7 @@ static int tree_h128_partial(const R4DArgs& r, RadStream s, int splits) {
+ }
+ 
+ template<int OPT>
+-static int tree_h128_launch(const R4DArgs& r, RadStream s) {
++static int tree_h128_launch(const R4DArgs& r, RadStream s, const R4DGateQuant* gq = nullptr) {
+     static_assert(G8_D_TILE == 16 && G8_BLOCK_SIZE == 16 && G8_GQA == 16 &&
+                   (OPT & O_PF16), "tree decode and merge must agree on their layout");
+     constexpr int ROT = (OPT & O_I4R) ? 1 : 0;
+@@ -57,12 +57,29 @@ static int tree_h128_launch(const R4DArgs& r, RadStream s) {
+     const int jobs = r4d_q_total(r) * r.q_heads;
+     if (splits <= 64 && jobs >= G8_D_VECMIN) {
+         const dim3 grid((jobs + G8_D_JPB - 1) / G8_D_JPB);
++        if (gq) {
++            if (r.chain)
++                return R4D_EMIT(s, (r4dchain_attn_splitkv_combine_vec_gq<128, 4, 1, G8_D_JPB, 1, 3,
++                                                                      ROT>),
++                                grid, dim3(32 * G8_D_JPB), 0, r, splits, G8_D_TILE, *gq);
++            return R4D_EMIT(s, (r4d_attn_splitkv_combine_vec_gq_kernel<128, 4, 1, G8_D_JPB, 1, 3,
++                                                                      ROT>),
++                            grid, dim3(32 * G8_D_JPB), 0, r, splits, G8_D_TILE, *gq);
++        }
+         if (r.chain)
+             return R4D_EMIT(s, (r4dchain_attn_splitkv_combine_vec<128, 4, 1, G8_D_JPB, 1, ROT>),
+                             grid, dim3(32 * G8_D_JPB), 0, r, splits, G8_D_TILE);
+         return R4D_EMIT(s, (r4d_attn_splitkv_combine_vec_kernel<128, 4, 1, G8_D_JPB, 1, 0, ROT>),
+                         grid, dim3(32 * G8_D_JPB), 0, r, splits, G8_D_TILE);
+     }
++    if (gq) {
++        if (r.chain)
++            return R4D_EMIT(s, (r4dchain_attn_splitkv_combine_gq<128, 4, 1, 1, 3, ROT>),
++                            dim3(jobs), dim3(128), splits * sizeof(float), r, splits, G8_D_TILE,
++                            *gq);
++        return R4D_EMIT(s, (r4d_attn_splitkv_combine_gq_kernel<128, 4, 1, 1, 3, ROT>),
++                        dim3(jobs), dim3(128), splits * sizeof(float), r, splits, G8_D_TILE, *gq);
++    }
+     if (r.chain)
+         return R4D_EMIT(s, (r4dchain_attn_splitkv_combine<128, 4, 1, 1, ROT>),
+                         dim3(jobs), dim3(128), splits * sizeof(float), r, splits, G8_D_TILE);
+@@ -103,7 +120,7 @@ static int64_t tree_h128_scratch_t(const RadArgs* a) {
+ }
+ 
+ template<int OPT, int ROWB>
+-static int tree_h128_entry(const RadArgs* a, RadStream s, uint32_t dtype) {
++static int tree_h128_prepare(const RadArgs* a, uint32_t dtype, R4DArgs* rp) {
+     int rc = tree_h128_geometry(a);
+     if (rc != RAD_OK) return rc;
+     const RadTensor *q = r4d_opt(a, AP_Q), *kv = r4d_opt(a, AP_KV), *bt = r4d_opt(a, AP_BT);
+@@ -131,7 +148,7 @@ static int tree_h128_entry(const RadArgs* a, RadStream s, uint32_t dtype) {
+         (cu && !r4d_aligned(cu->data, 4)) || !r4d_aligned(a->scratch, 16) ||
+         ((kv->stride[0] | kv->stride[1]) & 3)) return R4D_NO(RAD_E_ALIGN);
+ 
+-    R4DArgs r;
++    R4DArgs& r = *rp;
+     rc = g8_decode_common(a, &r, 128, ROWB);
+     if (rc != RAD_OK) return rc;
+     const int band = (int)r4d_geti_or(a, "q_len", 16);
+@@ -142,6 +159,14 @@ static int tree_h128_entry(const RadArgs* a, RadStream s, uint32_t dtype) {
+     r.k_descale = r.v_descale = nullptr;
+     r.spec_parent = (const int*)tp->data;
+     if constexpr ((OPT & O_I4R) != 0) r.i4r_rot = rad_kv_i4r_rot_mask();
++    return RAD_OK;
++}
++
++template<int OPT, int ROWB>
++static int tree_h128_entry(const RadArgs* a, RadStream s, uint32_t dtype) {
++    R4DArgs r;
++    const int rc = tree_h128_prepare<OPT, ROWB>(a, dtype, &r);
++    if (rc != RAD_OK) return rc;
+ #if G8_QUEST
+     if constexpr ((OPT & O_I4R) != 0)
+         r4d_quest::r4d_glimmer_quest_prepare(&r, s, (OPT & O_R6) ? 6 : 4);
+@@ -149,6 +174,21 @@ static int tree_h128_entry(const RadArgs* a, RadStream s, uint32_t dtype) {
+     return tree_h128_launch<OPT>(r, s);
+ }
+ 
++template<int OPT, int ROWB>
++static int tree_h128_ghq_entry(const RadArgs* a, RadStream s, uint32_t dtype) {
++    R4DArgs r;
++    const int rc = tree_h128_prepare<OPT, ROWB>(a, dtype, &r);
++    if (rc != RAD_OK) return rc;
++    R4DGateQuant gq{};
++    const int gc = r4d_attn_gate_quant_args(a, r, &gq, true, AP_OUT + 2);
++    if (gc != RAD_OK) return gc;
++#if G8_QUEST
++    if constexpr ((OPT & O_I4R) != 0)
++        r4d_quest::r4d_glimmer_quest_prepare(&r, s, (OPT & O_R6) ? 6 : 4);
++#endif
++    return tree_h128_launch<OPT>(r, s, &gq);
++}
++
+ constexpr int kTreeH128I8  = G8_D_OPT | O_KVI8  | O_TREE;
+ constexpr int kTreeH128I4r = G8_D_OPT | O_KVI4R | O_TREE;
+ constexpr int kTreeH128I6r = G8_D_OPT | O_KVI6R | O_TREE;
+@@ -171,3 +211,15 @@ extern "C" int64_t r4d_rad_attn_tree_decode_h128_gqa16_i6r_scratch(const RadArgs
+ extern "C" int r4d_rad_attn_tree_decode_h128_gqa16_i6r(const RadArgs* a, RadStream s) {
+     return tree_h128_entry<kTreeH128I6r, 196>(a, s, RAD_I6R);
+ }
++/* The tree verify with gate_had_quant_i8g's epilogue in the merge (attn_paged_tree_gate_had_quant):
++ * the merge un-rotates each row where the cache is rotated, then gates, runs the width-128
++ * Hadamard and quantises. Same scratch as the plain tree rows. */
++extern "C" int r4d_rad_attn_tree_decode_ghq_h128_gqa16_i8(const RadArgs* a, RadStream s) {
++    return tree_h128_ghq_entry<kTreeH128I8, 260>(a, s, RAD_I8);
++}
++extern "C" int r4d_rad_attn_tree_decode_ghq_h128_gqa16_i4r(const RadArgs* a, RadStream s) {
++    return tree_h128_ghq_entry<kTreeH128I4r, 132>(a, s, RAD_I4R);
++}
++extern "C" int r4d_rad_attn_tree_decode_ghq_h128_gqa16_i6r(const RadArgs* a, RadStream s) {
++    return tree_h128_ghq_entry<kTreeH128I6r, 196>(a, s, RAD_I6R);
++}
+diff --git a/libr4d/r4d_attn_paged_h128_gqa16w.hip b/libr4d/r4d_attn_paged_h128_gqa16w.hip
+index 8828ee05..89fd206e 100644
+--- a/libr4d/r4d_attn_paged_h128_gqa16w.hip
++++ b/libr4d/r4d_attn_paged_h128_gqa16w.hip
+@@ -14,6 +14,7 @@
+ // holding row 0's first window key, so it never reads a recycled block below the window.
+ #include "r4d.h"
+ #include "r4d_common.h"
++#include "r4d_attn_args.h"
+ #include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -23,6 +24,7 @@ using std::max;
+ // instantiates r4d_attn_prefill_kernel.
+ #include "r4d_attn_prefill_h256_gqa6.hip"
+ #include "r4d_attn_decode_h256_gqa6.hip"
++#include "r4d_attn_gate_quant.h"
+ 
+ #define B_HEAD_DIM   128
+ #define B_GQA         16
+@@ -82,6 +84,12 @@ static int g16w_launch(const R4DArgs* a, hipStream_t s) {
+     r.splits = r4d_decode_splits_g16w(a);
+     return r4d_decode_launch_win<B_HEAD_DIM, B_GQA, OPT, KVP, B_MAX_ROWS>(&r, s);
+ }
++template <int OPT, int KVP>
++static int g16w_launch_ghq(const R4DArgs* a, hipStream_t s, const R4DGateQuant* gq) {
++    R4DArgs r = *a;
++    r.splits = r4d_decode_splits_g16w(a);
++    return r4d_decode_launch_win<B_HEAD_DIM, B_GQA, OPT, KVP, B_MAX_ROWS, true>(&r, s, gq);
++}
+ 
+ extern "C" long r4d_attn_decode_h128_gqa16w_scratch_bytes(const R4DArgs* a) {
+     return r4d_decode_scratch(a, r4d_decode_splits_g16w(a), B_OPT);
+@@ -95,3 +103,22 @@ extern "C" int r4d_attn_decode_h128_gqa16w_i8kv(const R4DArgs* a, hipStream_t s)
+ extern "C" int r4d_attn_decode_h128_gqa16w_bf16kv(const R4DArgs* a, hipStream_t s) {
+     return g16w_launch<B_OPT, 1>(a, s);
+ }
++
++/* The sliding layers' decode and verify with the output gate and rotated int8 quantiser in the
++ * merge (attn_paged_gate_had_quant): the plain windowed launch above with that combine. */
++extern "C" int r4d_rad_attn_decode_ghq_h128_gqa16w_i8(const RadArgs* a, RadStream s) {
++    const int sp = split_of(a);
++    if (sp < 0) return R4D_NO(RAD_E_INVAL);
++    R4DArgs r;
++    int rc = fill_paged_row(a, &r, 128, 2 * 128 + 4);
++    if (rc != RAD_OK) return rc;
++    r.splits = sp;
++    r.splits = r4d_decode_splits_g16w(&r);
++    const long long need = r4d_attn_decode_h128_gqa16w_scratch_bytes(&r);
++    if (need < 0) return (int)need;
++    if (!a->scratch || a->scratch_bytes < need) return R4D_NO(RAD_E_SCRATCH);
++    R4DGateQuant gq{};
++    rc = r4d_attn_gate_quant_args(a, r, &gq, true);
++    if (rc != RAD_OK) return rc;
++    return g16w_launch_ghq<(B_OPT & ~O_KRAW) | O_KVI8, 0>(&r, (hipStream_t)s, &gq);
++}
+diff --git a/libr4d/r4d_plugin.h b/libr4d/r4d_plugin.h
+index 498248cf..314cb97c 100644
+--- a/libr4d/r4d_plugin.h
++++ b/libr4d/r4d_plugin.h
+@@ -175,6 +175,7 @@ int     r4d_rad_attn_decode_h128_gqa16w_i8   (const RadArgs*, RadStream);
+ int64_t r4d_rad_attn_decode_h128_gqa16w_i8_scratch(const RadArgs*);
+ int     r4d_rad_attn_decode_h128_gqa16w_bf16  (const RadArgs*, RadStream);
+ int64_t r4d_rad_attn_decode_h128_gqa16w_scratch(const RadArgs*);
++int     r4d_rad_attn_decode_ghq_h128_gqa16w_i8(const RadArgs*, RadStream);
+ /* A DFlash2 drafter's sliding window (r4d_attn_paged_h128_gqa4w.hip): head_dim 128, 4 queries per
+  * KV head, window >= 1. */
+ int     r4d_rad_attn_prefill_h128_gqa4w_i8  (const RadArgs*, RadStream);
+@@ -409,6 +410,8 @@ int     r4d_rad_attn_decode_h128_gqa16_i4r (const RadArgs*, RadStream);
+ int64_t r4d_rad_attn_decode_h128_gqa16_i4r_scratch(const RadArgs*);
+ int     r4d_rad_attn_decode_h128_gqa16_i6r (const RadArgs*, RadStream);
+ int64_t r4d_rad_attn_decode_h128_gqa16_i6r_scratch(const RadArgs*);
++int     r4d_rad_attn_decode_ghq_h128_gqa16_i4r(const RadArgs*, RadStream);
++int     r4d_rad_attn_decode_ghq_h128_gqa16_i6r(const RadArgs*, RadStream);
+ /* Dense attn_paged_tree, causal with optional sliding window, 1..16 rows a sequence. */
+ int     r4d_rad_attn_tree_decode_h128_gqa16_i8(const RadArgs*, RadStream);
+ int64_t r4d_rad_attn_tree_decode_h128_gqa16_i8_scratch(const RadArgs*);
+@@ -416,6 +419,11 @@ int     r4d_rad_attn_tree_decode_h128_gqa16_i4r(const RadArgs*, RadStream);
+ int64_t r4d_rad_attn_tree_decode_h128_gqa16_i4r_scratch(const RadArgs*);
+ int     r4d_rad_attn_tree_decode_h128_gqa16_i6r(const RadArgs*, RadStream);
+ int64_t r4d_rad_attn_tree_decode_h128_gqa16_i6r_scratch(const RadArgs*);
++/* The same tree verify with the gate and rotated int8 quantiser in the merge
++ * (attn_paged_tree_gate_had_quant). */
++int     r4d_rad_attn_tree_decode_ghq_h128_gqa16_i8 (const RadArgs*, RadStream);
++int     r4d_rad_attn_tree_decode_ghq_h128_gqa16_i4r(const RadArgs*, RadStream);
++int     r4d_rad_attn_tree_decode_ghq_h128_gqa16_i6r(const RadArgs*, RadStream);
+ /* Twelve queries per KV head, head_dim 256 only: Qwen3.8-Flash-Next's QSA layers. Same body,
+  * another instantiation (r4d_attn_paged_h256_gqa12.hip). */
+ int     r4d_rad_attn_prefill_h256_gqa12_bf16(const RadArgs*, RadStream);
+@@ -1161,6 +1169,7 @@ int r4d_fuse_ar_mhc_post_collapse_rmsnorm(const RadParam*, int, uint64_t, int, R
+ int r4d_fuse_ar_gather_hc_write  (const RadParam*, int, uint64_t, int, RadFuseStep*);
+ int r4d_fuse_attn_paged_gate_quant(const RadParam*, int, uint64_t, int, RadFuseStep*);
+ int r4d_fuse_attn_paged_gate_had_quant(const RadParam*, int, uint64_t, int, RadFuseStep*);
++int r4d_fuse_attn_paged_tree_gate_had_quant(const RadParam*, int, uint64_t, int, RadFuseStep*);
+ 
+ int r4d_rad_attn_umt5(const RadArgs*, RadStream);
+ int r4d_rad_attn_dense_ref_h128(const RadArgs*, RadStream);
+diff --git a/libr4d/r4d_rows.cpp b/libr4d/r4d_rows.cpp
+index c41e1fb9..db0df1b6 100644
+--- a/libr4d/r4d_rows.cpp
++++ b/libr4d/r4d_rows.cpp
+@@ -720,6 +720,11 @@ static const RadConstraint cAttnDecodeH128Gqa16wBf16[] = {
+     C_GE("window", 1), C_EQ("head_dim", 128), C_EQ("gqa", 16), C_EQ("block_size", 16),
+     C_GE("causal", 0), C_LE("q_len", 16), C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "bf16"),
+ };
++static const RadConstraint cAttnDecodeGqH128Gqa16wI8[] = {
++    C_GE("window", 1), C_EQ("head_dim", 128), C_EQ("gqa", 16), C_EQ("block_size", 16),
++    C_GE("causal", 0), C_LE("q_len", 16), C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "i8"),
++    C_EQ("group", 128), C_IN("act", "sigmoid"),
++};
+ /* Head_dim 128, 3 queries per kv head (NemoChonk DFlash2: 24 over 8, 4x sliding 4096 + 1x full).
+  * Decode covers q_len * 3 <= 64 (q_len <= 21); window >= 0 covers both sliding and full layers. */
+ static const RadConstraint cAttnDecodeH128Gqa3I8[] = {
+@@ -1241,9 +1246,14 @@ static const RadConstraint cAttnDecodeH128G16I8[] = {
+ };
+ static const RadConstraint cAttnDecodeGqH128G16I8[] = {
+     C_EQ("window", 0), C_EQ("head_dim", 128), C_EQ("gqa", 16), C_EQ("block_size", 16),
+-    C_GE("causal", 0), C_LE("q_len", 8), C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "i8"),
++    C_GE("causal", 0), C_LE("q_len", 16), C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "i8"),
+     C_EQ("group", 128), C_IN("act", "sigmoid"),
+ };
++static const RadConstraint cAttnTreeDecodeGqH128G16I8[] = {
++    C_GE("window", 0), C_LE("window", 1073741824), C_EQ("head_dim", 128), C_EQ("gqa", 16),
++    C_EQ("block_size", 16), C_EQ("causal", 1), C_GE("q_len", 1), C_LE("q_len", 16),
++    C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "i8"), C_EQ("group", 128), C_IN("act", "sigmoid"),
++};
+ static const RadConstraint cAttnTreeDecodeH128G16I8[] = {
+     C_GE("window", 0), C_LE("window", 1073741824), C_EQ("head_dim", 128), C_EQ("gqa", 16),
+     C_EQ("block_size", 16), C_EQ("causal", 1), C_GE("q_len", 1), C_LE("q_len", 16),
+@@ -1264,6 +1274,16 @@ static const RadConstraint cAttnTreeDecodeH128G16##Tag[] = {
+     C_GE("window", 0), C_LE("window", 1073741824), C_EQ("head_dim", 128), C_EQ("gqa", 16),        \
+     C_EQ("block_size", 16), C_EQ("causal", 1), C_GE("q_len", 1), C_LE("q_len", 16),               \
+     C_IN("q_dtype", "bf16"), C_IN("kv_dtype", DT),                                                \
++};                                                                                                \
++static const RadConstraint cAttnDecodeGqH128G16##Tag[] = {                                         \
++    C_EQ("window", 0), C_EQ("head_dim", 128), C_EQ("gqa", 16), C_EQ("block_size", 16),            \
++    C_GE("causal", 0), C_LE("q_len", 16), C_IN("q_dtype", "bf16"), C_IN("kv_dtype", DT),          \
++    C_EQ("group", 128), C_IN("act", "sigmoid"),                                                   \
++};                                                                                                \
++static const RadConstraint cAttnTreeDecodeGqH128G16##Tag[] = {                                     \
++    C_GE("window", 0), C_LE("window", 1073741824), C_EQ("head_dim", 128), C_EQ("gqa", 16),        \
++    C_EQ("block_size", 16), C_EQ("causal", 1), C_GE("q_len", 1), C_LE("q_len", 16),               \
++    C_IN("q_dtype", "bf16"), C_IN("kv_dtype", DT), C_EQ("group", 128), C_IN("act", "sigmoid"),    \
+ };
+ R4D_ROT_H128G16_CONSTRAINTS(I4r, "i4r")
+ R4D_ROT_H128G16_CONSTRAINTS(I6r, "i6r")
+@@ -1274,7 +1294,7 @@ static const RadConstraint cAttnDecodeH128G16Bf16[] = {
+ };
+ static const RadConstraint cAttnDecodeGqH128G16Bf16[] = {
+     C_EQ("window", 0), C_EQ("head_dim", 128), C_EQ("gqa", 16), C_EQ("block_size", 16),
+-    C_GE("causal", 0), C_LE("q_len", 8), C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "bf16"),
++    C_GE("causal", 0), C_LE("q_len", 16), C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "bf16"),
+     C_EQ("group", 128), C_IN("act", "sigmoid"),
+ };
+ 
+@@ -3706,6 +3726,12 @@ ROW_DEV("attn_decode_h128_gqa16w_bf16kv", "attn_paged", "attn",
+     D_7,
+     R4D_PRIO_ATTN_DECODE, cAttnDecodeH128Gqa16wBf16, ROW(tAttnSplit), nullptr, nullptr, nullptr, r4d_rad_attn_decode_h128_gqa16w_bf16, r4d_rad_attn_decode_h128_gqa16w_scratch, nullptr, nullptr, r4d_shape_attn_paged),
+ 
++ROW_DEV("attn_decode_ghq_h128_gqa16w_i8", "attn_paged_gate_had_quant", "attn",
++    D_13,
++    "attn_decode_h128_gqa16w_i8's geometry; gate_had_quant_i8g over the merged (token, head) rows: sigmoid only, group 128, the gate 16-byte aligned with a pitch of 8, the codes 8-byte aligned",
++    D_12,
++    R4D_PRIO_ATTN_DECODE, cAttnDecodeGqH128Gqa16wI8, ROW(tAttnSplit), nullptr, nullptr, nullptr, r4d_rad_attn_decode_ghq_h128_gqa16w_i8, r4d_rad_attn_decode_h128_gqa16w_i8_scratch, nullptr, nullptr, nullptr, nullptr, r4d_fuse_attn_paged_gate_had_quant),
++
+ { "attn_prefill_h128_gqa3_i8", "attn_paged", "attn",
+   "paged causal attention (full or sliding window), query-tiled (prefill / chunked prefill)",
+   "head_dim 128, 3 queries per kv head, paged block 16, varlen, window >= 0",
+@@ -4802,6 +4828,30 @@ ROW_DEV("attn_tree_decode_h128_gqa16_i6r", "attn_paged_tree", "attn",
+     r4d_rad_attn_tree_decode_h128_gqa16_i6r, r4d_rad_attn_tree_decode_h128_gqa16_i6r_scratch,
+     nullptr, nullptr, nullptr),
+ 
++ROW_DEV("attn_tree_decode_ghq_h128_gqa16_i8", "attn_paged_tree_gate_had_quant", "attn",
++    "paged causal attention over a tree verify, split-KV with optional sliding window and the output gate + rotated int8 quantiser in the merge",
++    "head_dim 128, 16 queries per kv head, paged block 16, q_len 1..16 per sequence",
++    "dense bf16 query, i8 kv with per-token f16 scales, i32 parents, bf16 gated out, int8 codes of its width-128 Hadamard with an f32 scale per 128 columns, f16 partials",
++    R4D_PRIO_ATTN_DECODE, cAttnTreeDecodeGqH128G16I8, ROW(tAttnSplit), nullptr, nullptr, nullptr,
++    r4d_rad_attn_tree_decode_ghq_h128_gqa16_i8, r4d_rad_attn_tree_decode_h128_gqa16_i8_scratch,
++    nullptr, nullptr, nullptr, nullptr, r4d_fuse_attn_paged_tree_gate_had_quant),
++
++ROW_DEV("attn_tree_decode_ghq_h128_gqa16_i4r", "attn_paged_tree_gate_had_quant", "attn",
++    "paged causal attention over a tree verify, split-KV with optional sliding window and the output gate + rotated int8 quantiser in the merge",
++    "head_dim 128, 16 queries per kv head, paged block 16, q_len 1..16 per sequence",
++    "dense bf16 query (rotated at load), i4r kv cache (4-bit K and V rotated, one f16 scale each per token and head), i32 parents, bf16 gated out (un-rotated), int8 codes of its width-128 Hadamard with an f32 scale per 128 columns, f16 partials",
++    R4D_PRIO_ATTN_DECODE, cAttnTreeDecodeGqH128G16I4r, ROW(tAttnSplit), nullptr, nullptr, nullptr,
++    r4d_rad_attn_tree_decode_ghq_h128_gqa16_i4r, r4d_rad_attn_tree_decode_h128_gqa16_i4r_scratch,
++    nullptr, nullptr, nullptr, nullptr, r4d_fuse_attn_paged_tree_gate_had_quant),
++
++ROW_DEV("attn_tree_decode_ghq_h128_gqa16_i6r", "attn_paged_tree_gate_had_quant", "attn",
++    "paged causal attention over a tree verify, split-KV with optional sliding window and the output gate + rotated int8 quantiser in the merge",
++    "head_dim 128, 16 queries per kv head, paged block 16, q_len 1..16 per sequence",
++    "dense bf16 query (rotated at load), i6r kv cache (6-bit K and V rotated, one f16 scale each per token and head), i32 parents, bf16 gated out (un-rotated), int8 codes of its width-128 Hadamard with an f32 scale per 128 columns, f16 partials",
++    R4D_PRIO_ATTN_DECODE, cAttnTreeDecodeGqH128G16I6r, ROW(tAttnSplit), nullptr, nullptr, nullptr,
++    r4d_rad_attn_tree_decode_ghq_h128_gqa16_i6r, r4d_rad_attn_tree_decode_h128_gqa16_i6r_scratch,
++    nullptr, nullptr, nullptr, nullptr, r4d_fuse_attn_paged_tree_gate_had_quant),
++
+ ROW_DEV_NOTUNE("attn_prefill_h128_gqa16_i4r", "attn_paged", "attn",
+     D_0,
+     "head_dim 128, 16 queries per kv head, paged block 16, varlen",
+@@ -4844,6 +4894,18 @@ ROW_DEV("attn_decode_ghq_h128_gqa16_bf16kv", "attn_paged_gate_had_quant", "attn"
+     "bf16 query, bf16 kv cache, bf16 gated out, int8 codes of its width-128 Hadamard with an f32 scale per 128 columns",
+     R4D_PRIO_ATTN_DECODE, cAttnDecodeGqH128G16Bf16, ROW(tAttnSplit), nullptr, nullptr, nullptr, r4d_rad_attn_decode_ghq_h128_gqa16_bf16, r4d_rad_attn_decode_h128_gqa16_scratch, nullptr, nullptr, nullptr, nullptr, r4d_fuse_attn_paged_gate_had_quant),
+ 
++ROW_DEV("attn_decode_ghq_h128_gqa16_i4r", "attn_paged_gate_had_quant", "attn",
++    D_13,
++    "attn_decode_h128_gqa16_i4r's geometry; the merge un-rotates each row before gate_had_quant_i8g's sigmoid, group 128, the gate 16-byte aligned with a pitch of 8, the codes 8-byte aligned",
++    "bf16 query (rotated at load), i4r kv cache (4-bit K and V rotated, one f16 scale each per token and head), bf16 gated out (un-rotated), int8 codes of its width-128 Hadamard with an f32 scale per 128 columns, f16 partials",
++    R4D_PRIO_ATTN_DECODE, cAttnDecodeGqH128G16I4r, ROW(tAttnSplit), nullptr, nullptr, nullptr, r4d_rad_attn_decode_ghq_h128_gqa16_i4r, r4d_rad_attn_decode_h128_gqa16_i4r_scratch, nullptr, nullptr, nullptr, nullptr, r4d_fuse_attn_paged_gate_had_quant),
++
++ROW_DEV("attn_decode_ghq_h128_gqa16_i6r", "attn_paged_gate_had_quant", "attn",
++    D_13,
++    "attn_decode_h128_gqa16_i6r's geometry; the merge un-rotates each row before gate_had_quant_i8g's sigmoid, group 128, the gate 16-byte aligned with a pitch of 8, the codes 8-byte aligned",
++    "bf16 query (rotated at load), i6r kv cache (6-bit K and V rotated, one f16 scale each per token and head), bf16 gated out (un-rotated), int8 codes of its width-128 Hadamard with an f32 scale per 128 columns, f16 partials",
++    R4D_PRIO_ATTN_DECODE, cAttnDecodeGqH128G16I6r, ROW(tAttnSplit), nullptr, nullptr, nullptr, r4d_rad_attn_decode_ghq_h128_gqa16_i6r, r4d_rad_attn_decode_h128_gqa16_i6r_scratch, nullptr, nullptr, nullptr, nullptr, r4d_fuse_attn_paged_gate_had_quant),
++
+ ROW_DEV_NOTUNE("attn_vit_h72_bf16", "attn_dense", "attn",
+     "dense non-causal vision-encoder attention, varlen over images / windows",
+     "head_dim 72 native (no padding to 128), multi-head (no GQA), contiguous q/k/v/o, one cu_seqlens segment per image",
+diff --git a/libr4d/r4d_selftest.cpp b/libr4d/r4d_selftest.cpp
+index 15748808..4a98a247 100644
+--- a/libr4d/r4d_selftest.cpp
++++ b/libr4d/r4d_selftest.cpp
+@@ -4886,17 +4886,20 @@ static void dspark_walk_case(const Plugin& pl) {
+  * codes behind the width-128 Hadamard, in both merge forms. */
+ static void attn_gq_fold_case(const Plugin& pl, int64_t S, bool bf16, bool i8 = false,
+                               int kvq = 0, bool rot = false, int nq = 12, bool chain = false,
+-                              int hd = 256, int bs = 4) {
++                              int hd = 256, int bs = 4, bool win = false, bool tree = false) {
+     const std::string kvs = bf16 ? "bf16kv" : kvq == 1 ? "fp8v4" : kvq == 2 ? "k6v4"
+                           : kvq == 3 ? "i8" : kvq == 4 ? "i4r" : kvq == 5 ? "i6r" : "fp8kv";
+     /* `nq` 8 and 4 are Qwen4-35B-A3B's 4-token-page units (one or two ranks, and four); 12 is
+-     * Flash-Next's; 16 at hd=128 bs=16 is MiniCPM5-15B-A2.5B's. */
+-    const std::string geometry = hd == 128 && nq == 16 ? "h128_gqa16_"
++     * Flash-Next's; 16 at hd=128 bs=16 is MiniCPM5-15B-A2.5B's. `win` selects Glimmer's
++     * windowed gqa-16 rows; `tree` its 16-row tree verify (one sequence row here, spec_parent -2). */
++    const std::string geometry = win ? "h128_gqa16w_"
++                               : hd == 128 && nq == 16 ? "h128_gqa16_"
+                                : nq == 8 ? "h256_gqa8_bs4_"
+                                : nq == 4 ? "h256_gqa4_bs4_"
+                                : "h256_gqa12_";
+-    const std::string fold = (rot ? "attn_decode_ghq_" : "attn_decode_gq_") + geometry + kvs;
+-    const std::string pair = "attn_decode_" + geometry + kvs;
++    const std::string fold = (tree ? "attn_tree_decode_ghq_"
++                              : rot ? "attn_decode_ghq_" : "attn_decode_gq_") + geometry + kvs;
++    const std::string pair = (tree ? "attn_tree_decode_" : "attn_decode_") + geometry + kvs;
+     if (!sel(fold.c_str())) return;
+     const std::string name = fold + " is byte-identical to the pair at " +
+                              std::to_string((long long)S) + " rows" + (i8 ? ", int8 codes" : "") +
+@@ -4994,14 +4997,17 @@ static void attn_gq_fold_case(const Plugin& pl, int64_t S, bool bf16, bool i8 =
+             T(out, RAD_BF16, { S, nq * hd }) };
+     };
+     std::vector<RadParam> pa = { PI("q_len", 1), PI("head_dim", hd), PI("gqa", nq / nkv),
+-        PI("block_size", bs), PI("causal", 1), PI("window", 0), PS("q_dtype", "bf16"),
++        PI("block_size", bs), PI("causal", 1), PI("window", win ? 2048 : 0),
++        PS("q_dtype", "bf16"),
+         PS("kv_dtype", bf16 ? "bf16" : kvq == 1 ? "fp8_v4" : kvq == 2 ? "k6_v4"
+                             : kvq ? kvs.c_str() : "fp8_e4m3"),
+         PI("n_head", nq), PI("max_seqs", S), PI("max_ctx", maxb * bs) };
++    const std::vector<int32_t> tree_par((size_t)S, -2);
+ 
+     /* ---- the pair ---- */
+     {
+         std::vector<RadTensor> ts = attn_ops(d_oA);
++        if (tree) ts.push_back(TI32({ S }, tree_par));
+         run_case(ra, ts, pa);
+     }
+     {
+@@ -5015,6 +5021,7 @@ static void attn_gq_fold_case(const Plugin& pl, int64_t S, bool bf16, bool i8 =
+     /* ---- the fold ---- */
+     {
+         std::vector<RadTensor> ts = attn_ops(d_oB);
++        if (tree) ts.push_back(TI32({ S }, tree_par));
+         ts.push_back(gate);
+         ts.push_back(T(d_qB, cdt, { S, nq * hd }));
+         ts.push_back(T(d_sB, RAD_F32, { S, nq * hd / 128 }));
+@@ -41629,6 +41636,13 @@ static void device_phase(const Plugin& pl) {
+         for (int sequences : { 3, 24 }) {
+             attn_gq_fold_case(pl, sequences, true, true, 0, true, 16, false, 128, 16);
+             attn_gq_fold_case(pl, sequences, false, true, 3, true, 16, false, 128, 16);
++            /* Glimmer's full layers (rotated caches), sliding layers (windowed) and tree verify. */
++            attn_gq_fold_case(pl, sequences, false, true, 4, true, 16, false, 128, 16);
++            attn_gq_fold_case(pl, sequences, false, true, 5, true, 16, false, 128, 16);
++            attn_gq_fold_case(pl, sequences, false, true, 3, true, 16, false, 128, 16, true);
++            for (int kvq : { 3, 4, 5 })
++                attn_gq_fold_case(pl, sequences, false, true, kvq, true, 16, false, 128, 16,
++                                  false, true);
+         }
+         for (int64_t n : { (int64_t)3, (int64_t)24 }) {
+             attn_gq_fold_case(pl, n, false, false, 3);
+diff --git a/tests/museglimmer_test.cpp b/tests/museglimmer_test.cpp
+index 41bc9704..377705ec 100644
+--- a/tests/museglimmer_test.cpp
++++ b/tests/museglimmer_test.cpp
+@@ -1671,7 +1671,13 @@ TEST(museglimmer_ct_serves_an_iq4r_v4_trunk) {
+                 CHECK_EQ(count_issued(is, "rmsnorm_had_quant_i8g"), 16 - local);
+                 CHECK_EQ(count_issued(is, "ar_rmsnorm_post_had_quant_i8g"), 0);
+                 CHECK_EQ(count_issued(is, "gated_had_quant_i8g"), 8);
+-                CHECK_EQ(count_issued(is, "gate_had_quant_i8g"), 8);
++                if (pass == 0) {   /* decode: fused attention + gate + quantiser */
++                    CHECK_EQ(count_issued(is, "attn_paged_gate_had_quant"), 8);
++                    CHECK_EQ(count_issued(is, "gate_had_quant_i8g"), 0);
++                } else {           /* prefill: separate attention and gate */
++                    CHECK_EQ(count_issued(is, "attn_paged_gate_had_quant"), 0);
++                    CHECK_EQ(count_issued(is, "gate_had_quant_i8g"), 8);
++                }
+                 CHECK_EQ(count_issued(is, "had_quant_act_i8g"), 0);
+             }
+         }
+@@ -1722,7 +1728,13 @@ TEST(museglimmer_ct_fuses_gate_had_quant_for_rotated_o_proj) {
+                 auto k = pass == 0 ? kit(b, { 1, 1, 1, 1 }, {}) : kit(b, {}, { 200 });
+                 auto v = step_checked(b, k.get(), world - 1, world);
+                 const auto is = issued_ops(b, *v[0]);
+-                CHECK_EQ(count_issued(is, "gate_had_quant_i8g"), 8);
++                if (c.group == 128 && pass == 0) {   /* decode: fused merge epilogue */
++                    CHECK_EQ(count_issued(is, "attn_paged_gate_had_quant"), 8);
++                    CHECK_EQ(count_issued(is, "gate_had_quant_i8g"), 0);
++                } else {   /* prefill, or IQ8R's 256-wide group: separate gate */
++                    CHECK_EQ(count_issued(is, "attn_paged_gate_had_quant"), 0);
++                    CHECK_EQ(count_issued(is, "gate_had_quant_i8g"), 8);
++                }
+                 CHECK_EQ(count_issued(is, "had_quant_act_i8g"), 0);
+                 CHECK_EQ(count_issued(is, "act_mul"), 0);
+             }
+@@ -1807,11 +1819,72 @@ TEST(museglimmer_ct_fuses_gate_had_quant_for_iq6r) {
+         auto v = run_passes(b, museglimmer_ct::step, { k.get() }, 0, world);
+         CHECK_PASSES(b, v);
+         CHECK_LINT(b, v[0].get());
+-        CHECK_EQ(count_issued(issued_ops(b, *v[0]), "gate_had_quant_i8g"), 8);
++        CHECK_EQ(count_issued(issued_ops(b, *v[0]), "attn_paged_gate_had_quant"), 8);
++        CHECK_EQ(count_issued(issued_ops(b, *v[0]), "gate_had_quant_i8g"), 0);
+         CHECK_EQ(count_issued(issued_ops(b, *v[0]), "had_quant_act_i8g"), 0);
+     }
+ }
+ 
++/* RADIANCE_GLIMMER_FUSE_GHQ=0 and a library without the fused ops keep the separate
++ * attn_paged + gate_had_quant_i8g pair for decode; the default binds the fused decode row for
++ * q_len <= 16 and still falls back to the pair for prefill. */
++TEST(museglimmer_ct_fuse_ghq_switch_and_fallback) {
++    auto decode_pass = [](RadBuilder& b) {
++        auto k = kit(b, { 1, 1, 1, 1 }, {});
++        auto v = run_passes(b, museglimmer_ct::step, { k.get() }, 0, 1);
++        CHECK_PASSES(b, v);
++        CHECK_LINT(b, v[0].get());
++        return issued_ops(b, *v[0]);
++    };
++    /* Env switch off. */
++    setenv("RADIANCE_GLIMMER_FUSE_GHQ", "0", 1);
++    {
++        RadBuilder b;
++        b.encs = muse_iqr_v4_encs();
++        RadBuildCtx ctx = muse_ctx(0, 1);
++        REQUIRE_EQ(museglimmer_ct::declare(&b, muse_meta_iqr_v4().meta(), &ctx), RAD_OK);
++        CHECK_EQ(count_op(b, "attn_paged_gate_had_quant"), 0);
++        for (const auto& ly : museglimmer_ct::g_model[rad_build_slot(&ctx)].layers)
++            CHECK_EQ(ly.op_attn_ghq, (rad_op)0);
++        const auto is = decode_pass(b);
++        CHECK_EQ(count_issued(is, "attn_paged_gate_had_quant"), 0);
++        CHECK_EQ(count_issued(is, "gate_had_quant_i8g"), 8);
++    }
++    unsetenv("RADIANCE_GLIMMER_FUSE_GHQ");
++    /* Fused op not declared by the library. */
++    {
++        RadBuilder b;
++        b.encs = muse_iqr_v4_encs();
++        b.undeclared = { "attn_paged_gate_had_quant" };
++        RadBuildCtx ctx = muse_ctx(0, 1);
++        REQUIRE_EQ(museglimmer_ct::declare(&b, muse_meta_iqr_v4().meta(), &ctx), RAD_OK);
++        CHECK_EQ(count_op(b, "attn_paged_gate_had_quant"), 0);
++        const auto is = decode_pass(b);
++        CHECK_EQ(count_issued(is, "attn_paged_gate_had_quant"), 0);
++        CHECK_EQ(count_issued(is, "gate_had_quant_i8g"), 8);
++    }
++    /* Default: fused at decode (q_len 1..16), separate pair at prefill. */
++    {
++        RadBuilder b;
++        b.encs = muse_iqr_v4_encs();
++        RadBuildCtx ctx = muse_ctx(0, 1);
++        REQUIRE_EQ(museglimmer_ct::declare(&b, muse_meta_iqr_v4().meta(), &ctx), RAD_OK);
++        CHECK_EQ(count_op(b, "attn_paged_gate_had_quant"), 8);
++        for (const auto& ly : museglimmer_ct::g_model[rad_build_slot(&ctx)].layers)
++            CHECK(ly.op_attn_ghq != 0);
++        const auto is = decode_pass(b);
++        CHECK_EQ(count_issued(is, "attn_paged_gate_had_quant"), 8);
++        CHECK_EQ(count_issued(is, "gate_had_quant_i8g"), 0);
++        auto k = kit(b, {}, { 200 });
++        auto v = run_passes(b, museglimmer_ct::step, { k.get() }, 0, 1);
++        CHECK_PASSES(b, v);
++        CHECK_LINT(b, v[0].get());
++        const auto ps = issued_ops(b, *v[0]);
++        CHECK_EQ(count_issued(ps, "attn_paged_gate_had_quant"), 0);
++        CHECK_EQ(count_issued(ps, "gate_had_quant_i8g"), 8);
++    }
++}
++
+ /* IQ6R fallback: without gate_had_quant_i8g a rotated o_proj quantises the BF16 gated product
+  * itself (had_quant_act_i8g at group 128) and the BF16 gate runs; no fed pair is claimed. */
+ TEST(museglimmer_ct_falls_back_from_gate_had_quant_for_iq6r) {
+diff --git a/libr4d/r4d_gemm_iqr.hip b/libr4d/r4d_gemm_iqr.hip
+index 054a453a..7e0a665b 100644
+--- a/libr4d/r4d_gemm_iqr.hip
++++ b/libr4d/r4d_gemm_iqr.hip
+@@ -353,7 +353,8 @@ void iqr_gemv_kernel(Ctx c0, const int8_t* __restrict__ X, const float* __restri
+  * waves' partials are summed through LDS in ascending wave order, so the output is the product
+  * within f32 rounding, not the int8 tile's bytes. */
+ template <class F, uint32_t KW, bool GATED, uint32_t NT, class CH>
+-__global__ __launch_bounds__((GATED ? 2u : 1u) * KW * kWave) R4D_WAVES(6)
++__global__ __launch_bounds__((GATED ? 2u : 1u) * KW * kWave)
++    R4D_WAVES((NT == 1u && !GATED && F::KIND == kTrellisMad && F::SC == kRowF32) ? 8u : 6u)
+ void iqr_m16_kernel(Ctx c0, const int8_t* __restrict__ X, const float* __restrict__ XS,
+                     uint16_t* __restrict__ Y, uint32_t N, uint32_t M, uint32_t x_ld, uint32_t xs_ld,
+                     GatedOut go) {
+@@ -398,7 +399,9 @@ void iqr_m16_kernel(Ctx c0, const int8_t* __restrict__ X, const float* __restric
+         corr[j] = 0.0f;
+     }
+     uint32_t nflush = 0;
+-    auto bload = [&](uint32_t j, uint32_t kb, i2v (&b)[8], bool live) {
++    /* The activation tile's scale is loaded with its 16-row X tile, before the WMMAs, so the
++     * post-WMMA fmaf does not stall on it. */
++    auto bload = [&](uint32_t j, uint32_t kb, i2v (&b)[8], float& as, bool live) {
+ #pragma unroll
+         for (uint32_t ks = 0; ks < 8; ++ks) {
+             const uint2 v = live ? *(const uint2*)(xrow[j] + kb * kBlock + ks * kK)
+@@ -406,18 +409,27 @@ void iqr_m16_kernel(Ctx c0, const int8_t* __restrict__ X, const float* __restric
+             b[ks][0] = (int)v.x;
+             b[ks][1] = (int)v.y;
+         }
++        as = live ? XS[(size_t)tok[j] * xs_ld + kb] : 0.0f;
+     };
+     /* Preload constant table + first weight tile before waiting on the preceding chained kernel
+      * (zero extra VGPRs; hides first K-block weight read under hc_up_w / attn_combine_gq). */
+     typename D::Raw cur = D::fetch(c, rt, wave, lane, wave < c.nkb), nxt;
+     if (CH::on) r4d_chain_wait_vec();
+-    i2v bc[8], bn[8], bq[2][8];
+-    bload(0u, wave, bc, wave < c.nkb);
++    /* A single token tile loads its X tile on demand just before the decode and LDS transpose,
++     * as r4d_moe_iqr's XO path does: the ~250-cycle MAD decode and transpose hide its L2 latency,
++     * and the double-buffered activation arrays' 48 VGPRs are not allocated (<= 64 VGPRs, 8
++     * waves a SIMD). Further tiles keep the two-slot lookahead. */
++    [[maybe_unused]] i2v bc[NT > 1u ? 8 : 1], bn[NT > 1u ? 8 : 1];
++    i2v bq[NT > 1u ? 2 : 1][8];
++    float asq[NT > 1u ? 2 : 1];
++    [[maybe_unused]] float asnext = 0.0f;
++    if constexpr (NT > 1u) bload(0u, wave, bc, asq[0], wave < c.nkb);
+     for (uint32_t kb = wave; kb < c.nkb; kb += KW) {
+         if (kb + KW < c.nkb) {
+             nxt = D::fetch(c, rt, kb + KW, lane, true);
+-            bload(0u, kb + KW, bn, true);
++            if constexpr (NT > 1u) bload(0u, kb + KW, bn, asnext, true);
+         }
++        if constexpr (NT == 1u) bload(0u, kb, bq[0], asq[0], true);
+         uint32_t w[16];
+         D::rows(cur, c, rb_ratio<F>(c, row0 + (lane & 15u), kb), w);
+         D::unzero(c, rt, kb, w);
+@@ -443,17 +455,21 @@ void iqr_m16_kernel(Ctx c0, const int8_t* __restrict__ X, const float* __restric
+         }
+         float sbw = 0.0f;   /* BIAS: the unit's fold factor before the token's scale */
+         if constexpr (BIAS) sbw = fold_f32<F>(c, row0, kb);
++        if constexpr (NT > 1u) {
+ #pragma unroll
+-        for (uint32_t ks = 0; ks < 8; ++ks) bq[0][ks] = bc[ks];
++            for (uint32_t ks = 0; ks < 8; ++ks) bq[0][ks] = bc[ks];
++        }
+ #pragma unroll
+         for (uint32_t j = 0; j < NT; ++j) {
+-            if (j + 1u < NT) bload(j + 1u, kb, bq[(j + 1u) & 1u], true);
++            if constexpr (NT > 1u) {
++                if (j + 1u < NT) bload(j + 1u, kb, bq[(j + 1u) & 1u], asq[(j + 1u) & 1u], true);
++            }
+             /* two chains of four steps, so a step does not wait on the one before it */
+             f8v raw = rb_first<BIAS ? 32 : 0>();
+ #pragma unroll
+             for (uint32_t ks = 0; ks < kBlock / kK; ++ks)
+                 raw = mma_i8(frag_of(a8[ks / 4u], ks % 4u), bq[j & 1u][ks], raw);
+-            const float as = XS[(size_t)tok[j] * xs_ld + kb];
++            const float as = asq[j & 1u];
+             if constexpr (BIAS) {
+                 const float sb = sbw * as;
+                 corr[j] += sb;
+@@ -478,8 +494,11 @@ void iqr_m16_kernel(Ctx c0, const int8_t* __restrict__ X, const float* __restric
+             }
+         }
+         cur = nxt;
++        if constexpr (NT > 1u) {
+ #pragma unroll
+-        for (uint32_t ks = 0; ks < 8; ++ks) bc[ks] = bn[ks];
++            for (uint32_t ks = 0; ks < 8; ++ks) bc[ks] = bn[ks];
++            asq[0] = asnext;
++        }
+     }
+     /* each wave's partials in its own tile, behind its last transpose's reads */
+     __builtin_amdgcn_fence(__ATOMIC_RELEASE, "wavefront", "local");

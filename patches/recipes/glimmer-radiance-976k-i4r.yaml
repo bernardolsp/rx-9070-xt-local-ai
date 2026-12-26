@@ -1,12 +1,12 @@
-# Optional RAM-resident Vision (0 B VRAM, needs -DRAD_WITH_FFMPEG=ON):
-#   Remove mm-max-patches: 0 and set mm-max-patches: 4096 + vision-tower-placement: ram
-#   (gives 547,648 tokens on i6r or 812,032 tokens on i4r with 1.65 GiB INT8 Vision in RAM).
-# Radiance v2.13.0 + turbo + rotkv recipe: Muse Glimmer 1.5 30B (976K / ~1M i4r KV on 16 GB RX 9070 XT)
-# Quant: dannybastos/Muse-Glimmer-1.5-30B-IQ4R-S-V4-DFlash2-Radiance (muse15-iq4r-s-v4-i8head.rad)
+# Radiance v2.13.0 + Wave 3 recipe: Muse Glimmer 1.5 30B (786K i4r KV + MALL=1 + Quest V2.1 GTT + disk Vision)
+# Quant: eumesmobernas/Muse-Glimmer-1.5-30B-Coder393-IQ4R-S-V4-Calib-Radiance (or dannybastos i8head)
+# RADIANCE_IQR_PREFILL_MALL=1 frees +220 MiB VRAM so full 786K fits even at max-num-batched-tokens: 1024.
+# Quest V2.1 runs on pinned GTT (0 B VRAM, 0 HSA exceptions) for 132.1 t/s decode at 730K.
 # Launch:
 #   RADIANCE_HOME=/path/to/radiance-2.13.0-build/radiance_home \
 #   ROCR_VISIBLE_DEVICES=0 \
 #   RADIANCE_GLIMMER_SELECTOR_GTT=1 GLIMMER_RAD_TREE=1 GLIMMER_RAD_CHAIN=1 \
+#   RADIANCE_GLIMMER_FUSE_GHQ=1 RADIANCE_I4R_PREFILL_FP8=1 RADIANCE_IQR_PREFILL_MALL=1 \
 #   /path/to/radiance-2.13.0-build/bin/radiance --config glimmer-radiance-976k-i4r.yaml
 
 server:
@@ -19,12 +19,13 @@ models:
     model: /path/to/models/muse15-iq4r-s-v4-i8head.rad
     tp: 1
     kv-cache-dtype: i4r
-    max-model-len: 925296
+    max-model-len: 786432
     max-num-seqs: 3
     num-speculative-tokens: 15
-    max-num-batched-tokens: 64
+    max-num-batched-tokens: 1024
     embedding-placement: ram
-    mm-max-patches: 0
+    vision-tower-placement: disk
+    mm-max-patches: 4096
     prefix-cache-mib: 0
     reasoning-effort: medium
     temp: 1.0

@@ -1,0 +1,64 @@
+# Radiance v2.13.0 + Wave 3 patches recipe for Breadchonk v3.0 37.04 GiB down-boosted + MTP
+# Fits 16 GB RX 9070 XT + 32 GB DDR5 RAM with 512K NATIVE VRAM i6r KV + on-demand Pixtral Vision
+# and ZERO swap growth (+0.0 MiB across cold loads and live llama-swap hotswaps).
+#
+# Key upgrades over the earlier 320K text-only FP8 recipe:
+#   - Rotated i6r SDSA Core KV (03-nemo-sdsa-rotkv-i6r-i4r.patch): unlocks 524,288 tokens in
+#     2.40 GiB native VRAM while beating FP8 on 4-domain OOD KLD (0.002700 vs 0.002850, 0/7,432
+#     #1743 sure-position overturns) and MTP-3 acceptance (59.29% vs 57.95%).
+#   - Disk-placed Pixtral Vision (PR #1749 by @rescbr): keeps the 3.11 GiB vision tower on NVMe
+#     (0 B VRAM, 0 B idle RAM), loads on demand for image requests (~2.78 s verified PNG), and
+#     releases RAM after the request completes. Requires -DRAD_WITH_FFMPEG=ON.
+#   - host-pool-mib: 21504 leaves ~4.6 GiB MemAvailable so vision + 512K stays at +0.0 MiB swap.
+#
+# Measured on RX 9070 XT 16 GB + 32 GB DDR5 + Ryzen 5 7600X:
+#   - General Chat Suite: 120/120 (100%)
+#   - infra-code-v1 (16K): 99/100 (50/50 coding, 115.2 t/s avg, 132.3 t/s peak)
+#   - Fieldpost 350K: 3/3 PASS (4,025.9 t/s cold prefill, 69.9 t/s decode, 89.45 s)
+#   - Fieldpost 500K: 3/3 PASS (3,585.4 t/s incremental prefill, 66.9 t/s decode, 44.77 s)
+#
+# Required environment variables:
+#   RADIANCE_HOME=/path/to/radiance_home
+#   ROCR_VISIBLE_DEVICES=0
+#   RADIANCE_CPU_TAIL=0
+
+server:
+  host: 127.0.0.1
+  port: 18080
+
+models:
+  nemochonk-95b:
+    model: /path/to/models/breadchonk-v3-37g-downboost-mtp.rad
+    tp: 1
+    placement: expert_tiered
+    host-pool-mib: 21504
+    host-headroom-mib: 1024
+    kv-cache-dtype: i6r
+    state-cache-dtype: f32
+    embedding-placement: ram
+    vision-tower-placement: disk
+    mm-max-patches: 4096
+    num-speculative-tokens: 3
+    draft-window: fixed
+    draft-coupling: on
+    draft-verify: traversal
+    draft-depth: adaptive
+    draft-depth-max: 3
+    draft-depth-min: 1
+    draft-depth-stop: 0.45
+    draft-depth-load: on
+    draft-suffix: on
+    draft-suffix-max: 5
+    draft-hybrid: off
+    max-model-len: 524288
+    max-num-seqs: 1
+    prefix-resume: nearest
+    checkpoint-inside: auto
+    checkpoint-dtype: bf16
+    checkpoint-slots: 8
+    thinking-token-budget: 6144
+    temp: 1.0
+    top-p: 1.0
+    min-p: 0.005
+    reasoning-effort: low
+    reasoning-effort-map: medium=low,minimal=low,xhigh=max

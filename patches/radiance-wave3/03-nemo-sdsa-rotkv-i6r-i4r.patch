@@ -1,0 +1,1055 @@
+diff --git a/arch/mistrallarge5/mistrallarge5.cpp b/arch/mistrallarge5/mistrallarge5.cpp
+index f1cb1f63..b09df19b 100644
+--- a/arch/mistrallarge5/mistrallarge5.cpp
++++ b/arch/mistrallarge5/mistrallarge5.cpp
+@@ -992,7 +992,8 @@ static int declare_mtp(RadBuilder* b, Model& m, const RadModelMeta* meta, const
+     /* A cache group holds one row format: when the MTP head keeps bf16 beside an fp8 trunk, it
+      * gets its own core group while continuing to share the FP8 indexer cache group. */
+     Sdsa::Caches* hc = &m.sdsa_caches;
+-    if (m.mtp_sdsa_cfg.fp8_kv != m.sdsa_cfg.fp8_kv) {
++    if (m.mtp_sdsa_cfg.fp8_kv != m.sdsa_cfg.fp8_kv ||
++        m.mtp_sdsa_cfg.kv_bits != m.sdsa_cfg.kv_bits) {
+         m.mtp_caches = Sdsa::Caches{};
+         m.mtp_caches.index = m.sdsa_caches.index;
+         hc = &m.mtp_caches;
+@@ -1088,33 +1089,36 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
+     m.gdp_cfg = s.gdp;
+     m.gdp_cfg.n_head = s.gdp.n_head_all / world;
+     m.moe_shape = s.moe;
+-    const uint32_t kv_dt = rad_kv_cache_dtype(ctx, RAD_BF16);
+-    if (kv_dt != RAD_BF16 && kv_dt != RAD_F8E4M3) {
+-        fprintf(stderr, "radiance: mistrallarge5: kv-cache-dtype '%s' is not supported; use bf16 or fp8\n",
++    const uint32_t kv_dt = rad_kv_cache_dtype_i4r(ctx, RAD_BF16);
++    if (kv_dt != RAD_BF16 && kv_dt != RAD_F8E4M3 && kv_dt != RAD_I4R && kv_dt != RAD_I6R) {
++        fprintf(stderr, "radiance: mistrallarge5: kv-cache-dtype '%s' is not supported; use bf16, fp8, i6r or i4r\n",
+                 rad_dtype_name(kv_dt));
+         return RAD_E_UNSUPPORTED;
+     }
+-    g.kv_dtype = kv_dt == RAD_F8E4M3 ? "fp8_e4m3" : "bf16";
++    g.kv_dtype = rad_dtype_name(kv_dt);
++    m.sdsa_cfg.kv_bits = kv_dt == RAD_I4R ? 4 : kv_dt == RAD_I6R ? 6 : 0;
+     m.sdsa_cfg.fp8_kv = Sdsa::fp8_kv_default(g);
+     m.sdsa_cfg.idx_heads = s.idx_heads;
+     m.mtp_sdsa_cfg = m.sdsa_cfg;
+     m.mtp_sdsa_cfg.idx_heads = rad_meta_geti(meta, "mtp.dsa.n_heads", s.idx_heads);
+-    if (s.mtp_kv_bf16) m.mtp_sdsa_cfg.fp8_kv = false;
++    if (s.mtp_kv_bf16 && !m.mtp_sdsa_cfg.kv_bits) m.mtp_sdsa_cfg.fp8_kv = false;
+     /* The streamed core group's free-ring ceiling (Geom::kv_stream_layers, core/kvstream/plan.h's
+      * kv_resolve_declare): the layers bound to the core the engine will choose. A bf16 core is
+      * wider than the 528-byte FP8 core, so MTP joins the trunk count only when it shares it; when
+      * the trunk is FP8 and the head forces BF16, that head's separate group is the wider one. */
+     if (g.kv_resident > 0) {
+-        if (m.want_mtp && m.sdsa_cfg.fp8_kv && !m.mtp_sdsa_cfg.fp8_kv)
++        if (m.want_mtp && (m.sdsa_cfg.fp8_kv != m.mtp_sdsa_cfg.fp8_kv ||
++                           m.sdsa_cfg.kv_bits != m.mtp_sdsa_cfg.kv_bits))
+             g.kv_stream_layers = 1;
+         else
+             g.kv_stream_layers = s.n_sdsa + (m.want_mtp && m.mtp_sdsa_cfg.fp8_kv ==
+-                                                               m.sdsa_cfg.fp8_kv ? 1 : 0);
++                                                               m.sdsa_cfg.fp8_kv &&
++                                               m.mtp_sdsa_cfg.kv_bits == m.sdsa_cfg.kv_bits ? 1 : 0);
+     }
+     if (s.fp8_kv && !m.sdsa_cfg.fp8_kv && ctx->rank == 0 && !ctx->shape_probe)
+         fprintf(stderr, "radiance: mistrallarge5: checkpoint specifies dsa.fp8_kv_cache=1; "
+-                        "serving with --kv-cache-dtype bf16 (pass --kv-cache-dtype fp8 for the "
+-                        "528-byte native cache)\n");
++                        "serving with --kv-cache-dtype %s (pass --kv-cache-dtype fp8 for the "
++                        "528-byte native cache)\n", g.kv_dtype);
+     if (s.n_moe || m.want_mtp) {
+         RAD_ARCH_TRY(NemoChonkMoe::expert_window(s.moe, world, ctx->rank, &m.moe_cfg,
+                                                  ctx->expert_split));
+diff --git a/arch/mistrallarge5/rad_block_sdsa.h b/arch/mistrallarge5/rad_block_sdsa.h
+index aba52a08..220378ab 100644
+--- a/arch/mistrallarge5/rad_block_sdsa.h
++++ b/arch/mistrallarge5/rad_block_sdsa.h
+@@ -97,6 +97,9 @@ struct Sdsa {
+     struct Config {
+         /* The 528-byte FP8 core row (§5.1) instead of bf16 [K | V]. */
+         bool fp8_kv = false;
++        /* The rotated core row (abi/rad_kv_i4r.h): 4 for i4r (260 bytes), 6 for i6r (388
++         * bytes), 0 for bf16 / fp8_kv. The indexer cache stays its FP8 132-byte row. */
++        int kv_bits = 0;
+         /* Issue the all-reduce of wo's output here (world > 1). Off when the caller folds the
+          * reduction into its residual update. */
+         bool reduce_out = true;
+@@ -304,7 +307,10 @@ struct Sdsa {
+             RadKVGroupDecl d{};
+             d.kind = RAD_KV_FULL;
+             d.n_head_kv = 1;
+-            if (cfg.fp8_kv) {
++            if (cfg.kv_bits) {
++                d.dtype = cfg.kv_bits == 6 ? RAD_I6R : RAD_I4R;
++                d.head_dim = kHeadDim;         /* 388 B (i6r) or 260 B (i4r) row */
++            } else if (cfg.fp8_kv) {
+                 d.dtype = RAD_U8;
+                 d.head_dim = kFp8Row / 2;      /* 528 B row = 2 * 264 U8 */
+             } else {
+@@ -324,6 +330,10 @@ struct Sdsa {
+         const bool stream_core =
+             g.kv_resident > 0 && rad_op_declared(b, "kv_store_streamed") != 0;
+         core_bs = stream_core ? kCoreBlockStream : kKvBlock;
++        /* The op spelling the rows band on: rad_dtype_name's for the rotated caches. */
++        const char* const core_kv_dtype = cfg.kv_bits
++            ? (cfg.kv_bits == 6 ? "i6r" : "i4r")
++            : (cfg.fp8_kv ? "fp8_ds" : "bf16");
+         op_kv_store = cfg.fp8_kv
+             ? rw(b, RAD_OP(b, "kv_store_fp8ds",
+                            RAD_PARAMS(RAD_RANGE("M", 1, T), RAD_INT("head_dim", kHeadDim),
+@@ -333,7 +343,7 @@ struct Sdsa {
+             : rw(b, RAD_OP(b, "kv_store",
+                            RAD_PARAMS(RAD_RANGE("M", 1, T), RAD_INT("head_dim", kHeadDim),
+                                       RAD_INT("n_head_kv", 1), RAD_INT("block_size", core_bs),
+-                                      RAD_STR("kv_dtype", "bf16")),
++                                      RAD_STR("kv_dtype", core_kv_dtype)),
+                            RAD_NOWEIGHTS),
+                  { w.qkv }, {});
+         if (!op_kv_store || rad_kv_block_size(b, out_caches->core) != core_bs) return RAD_E_INVAL;
+@@ -348,7 +358,7 @@ struct Sdsa {
+                                                          RAD_INT("head_dim", kHeadDim),
+                                                          RAD_INT("n_head_kv", 1),
+                                                          RAD_INT("block_size", core_bs),
+-                                                         RAD_STR("kv_dtype", cfg.fp8_kv ? "fp8_ds" : "bf16")),
++                                                         RAD_STR("kv_dtype", core_kv_dtype)),
+                                               RAD_NOWEIGHTS),
+                                     { w.qkv }, {});
+             if (!op_kv_store_stream) return RAD_E_INVAL;
+@@ -514,7 +524,7 @@ struct Sdsa {
+                                           RAD_INT("head_dim", kHeadDim),
+                                           RAD_INT("block_size", core_bs), RAD_F64("scale", kScale),
+                                           RAD_STR("dtype", "bf16"),
+-                                          RAD_STR("kv_dtype", cfg.fp8_kv ? "fp8_ds" : "bf16")),
++                                          RAD_STR("kv_dtype", core_kv_dtype)),
+                                RAD_NOWEIGHTS),
+                      { w.qkv, w.slots, w.length }, { w.attn.x });
+         if (!op_attn) return RAD_E_INVAL;
+diff --git a/libr4d/r4d_attn_mqa_sparse_h256.hip b/libr4d/r4d_attn_mqa_sparse_h256.hip
+index 8cc246e5..ff20ff18 100644
+--- a/libr4d/r4d_attn_mqa_sparse_h256.hip
++++ b/libr4d/r4d_attn_mqa_sparse_h256.hip
+@@ -43,6 +43,8 @@
+  */
+ #include "r4d_common.h"
+ #include "r4d_q8.h"
++#include "r4d_kv_i4r.h"
++#include "rad_kv_i4r.h"    /* rad_kv_i4r_rot_mask, rad_kvr_row_bytes */
+ #include "r4d_args.h"
+ #include "r4d_chain.h"
+ #include "r4d_plugin.h"
+@@ -74,6 +76,7 @@ constexpr int kMergeThreads  = 32;           /* one wave per (row, head), one sp
+ static_assert(kMaxSplits <= kMergeThreads, "merge kernel maps one split per lane");
+ 
+ typedef short        v8s_t   __attribute__((ext_vector_type(8)));
++typedef _Float16     v8h_t   __attribute__((ext_vector_type(8)));
+ typedef float        v8f_t   __attribute__((ext_vector_type(8)));
+ typedef float        v4f_t   __attribute__((ext_vector_type(4)));
+ typedef unsigned int u32x2_t __attribute__((ext_vector_type(2)));
+@@ -113,6 +116,7 @@ struct Meta {
+     float sscale;                            /* scale * log2(e) */
+     int  align_flags;                        /* b0: q 16B, b1: out 16B, b2: part 16B, b3: flat kv,
+                                               * b4: sl_c == 1, b5: flat kv with 32-bit byte off */
++    int  rot;                                /* RADIANCE_KV_I4R_ROTATE for i4r/i6r; 0 otherwise */
+ };
+ static_assert(sizeof(Meta) <= RAD_CHAIN_KARG_OFF, "Meta overlaps chain record");
+ 
+@@ -136,6 +140,18 @@ static_assert(sizeof(KvTileBf16) == 8448, "unexpected bf16 KV LDS union size");
+ __device__ __forceinline__ v8f_t wmma_bf16(v8s_t a, v8s_t b, v8f_t c) {
+     return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(a, b, c);
+ }
++/* The rotated caches' WMMA: the same instruction at f16 (the decode kernel's dtype for i4r/i6r):
++ * the midrise levels times their f16 scale and the rotated query round to f16, and probabilities
++ * pack to f16, keeping the 11-bit significand the codec and oracle work in. */
++__device__ __forceinline__ v8f_t wmma_f16(v8s_t a, v8s_t b, v8f_t c) {
++    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(
++        __builtin_bit_cast(v8h_t, a), __builtin_bit_cast(v8h_t, b), c);
++}
++template <int BITS>
++__device__ __forceinline__ v8f_t wmma_dt(v8s_t a, v8s_t b, v8f_t c) {
++    if constexpr (BITS) return wmma_f16(a, b, c);
++    else return wmma_bf16(a, b, c);
++}
+ 
+ /* Eight E4M3 codes (a little-endian dword pair) as eight bf16 in a WMMA fragment. Every finite
+  * E4M3 value is exact in bf16, so taking the high half of each f32 via v_perm_b32 is exact.
+@@ -219,6 +235,179 @@ __device__ __forceinline__ void load_q(const uint16_t* q, long q_r, long q_h, in
+     }
+ }
+ 
++/* Two f32 values as an f16 pair, `a` low: the rounding (_Float16) a rotated cache's operands and
++ * probabilities take (r4d_attn_decode_h256_gqa6's dtype for i4r/i6r). */
++__device__ __forceinline__ uint32_t f16x2_pack(float a, float b) {
++    typedef _Float16 h2 __attribute__((ext_vector_type(2)));
++    const h2 p = { (_Float16)a, (_Float16)b };
++    return __builtin_bit_cast(uint32_t, p);
++}
++
++/* One lane's eight contiguous latent values of a rotated cache row as f16 levels
++ * ((c + 0.5) * scale, rad_kvr_level): element d sits at rad_kvr_code's place (abi/rad_kv_i4r.h).
++ * `lo` is the lane's nibble dword (dims 8 lane .. +7); at 6 bits the chunk's high-pair dword
++ * `hi` and the lane's half (lane & 1) put the high pairs beside the nibbles. The f32 product of
++ * the exact (c + 0.5) and the f16 scale is exact before the f16 round, so this is the f16
++ * multiply the decode kernel does. */
++template <int BITS>
++__device__ __forceinline__ r4d_u32x4 rot8_levels_f16(uint32_t lo, uint32_t hi, int half,
++                                                     float s) {
++    float v[8];
++#pragma unroll
++    for (int j = 0; j < 8; ++j) {
++        uint32_t u = (lo >> (4 * j)) & 15u;
++        if constexpr (BITS == 6) {
++            const int sh = 8 * (j >> 1) + 2 * (j & 1) + 4 * half;
++            u |= ((hi >> sh) & 3u) << 4;
++            v[j] = ((float)(u >= 32u ? (int)u - 64 : (int)u) + 0.5f) * s;
++        } else {
++            v[j] = ((float)(u >= 8u ? (int)u - 16 : (int)u) + 0.5f) * s;
++        }
++    }
++    return (r4d_u32x4){ f16x2_pack(v[0], v[1]), f16x2_pack(v[2], v[3]),
++                        f16x2_pack(v[4], v[5]), f16x2_pack(v[6], v[7]) };
++}
++
++/* f16 bits of a row's scale to f32 (rad_kvr_scale's value). */
++__device__ __forceinline__ float rot_f16_to_f32(uint32_t bits) {
++    const __fp16 h = __builtin_bit_cast(__fp16, (uint16_t)bits);
++    return (float)h;
++}
++
++/* The 256-wide signed-Hadamard transform (rad_kv_i4r_fwd / rad_kv_i4r_inv) of a 16-head tile
++ * in the WMMA fragment map: wave sl's lane (n = lane & 15, hh = lane >> 4) holds dim
++ * 64 sl + 16 c + 8 hh + e of head n, so stages 1..32 stay in a wave and stages 64 and 128
++ * exchange wave pairs through `buf` (2 waves x 1024 floats = 8 KiB; `s_kv.k` is free at the
++ * two calls). INV selects x = R^T y (wht, * 1/16, D) against y = R x (D, wht, * 1/16). Every
++ * lane calls it, inactive heads included, so the barriers are uniform. */
++template <bool INV>
++__device__ __forceinline__ void rot_frag_tile(float (&f)[kDW / 16][8], int sl, int hh, int n,
++                                              float* buf) {
++    auto flip_dim = [](int d) __attribute__((always_inline)) {
++        return (int)((r4d_i4r::kSigns[d >> 5] >> (d & 31)) & 1u);
++    };
++    if constexpr (!INV) {
++#pragma unroll
++        for (int c = 0; c < kDW / 16; ++c)
++#pragma unroll
++            for (int e = 0; e < 8; ++e)
++                if (flip_dim(64 * sl + 16 * c + 8 * hh + e)) f[c][e] = -f[c][e];
++    }
++    /* Strides 1, 2, 4: over e (in lane). */
++#pragma unroll
++    for (int st = 1; st < 8; st <<= 1)
++#pragma unroll
++        for (int c = 0; c < kDW / 16; ++c)
++#pragma unroll
++            for (int e = 0; e < 8; ++e)
++                if ((e & st) == 0) {
++                    const float a = f[c][e], b = f[c][e + st];
++                    f[c][e] = a + b;
++                    f[c][e + st] = a - b;
++                }
++    /* Stride 8: over hh, the lane sixteen away. */
++    {
++        const uint32_t sm = hh ? 0x80000000u : 0u;
++#pragma unroll
++        for (int c = 0; c < kDW / 16; ++c)
++#pragma unroll
++            for (int e = 0; e < 8; ++e) {
++                const float o = r4d_xor_lane<16>(f[c][e]);
++                f[c][e] = __uint_as_float(__float_as_uint(f[c][e]) ^ sm) + o;
++            }
++    }
++    /* Strides 16, 32: over c (in lane). */
++#pragma unroll
++    for (int st = 1; st < 4; st <<= 1)
++#pragma unroll
++        for (int c = 0; c < 4; ++c)
++            if ((c & st) == 0)
++#pragma unroll
++                for (int e = 0; e < 8; ++e) {
++                    const float a = f[c][e], b = f[c + st][e];
++                    f[c][e] = a + b;
++                    f[c + st][e] = a - b;
++                }
++    /* Stride 64: wave bit 0 (layer sl & 1), pairs 0/1 and 2/3. */
++    for (int pair = 0; pair < 2; ++pair) {
++        const int mem = sl & 1;
++        if ((sl >> 1) == pair) {
++#pragma unroll
++            for (int c = 0; c < kDW / 16; ++c)
++#pragma unroll
++                for (int e = 0; e < 8; ++e)
++                    buf[mem * 1024 + ((c * 8 + e) * 2 + hh) * 16 + n] = f[c][e];
++        }
++        lds_barrier();
++        if ((sl >> 1) == pair) {
++#pragma unroll
++            for (int c = 0; c < kDW / 16; ++c)
++#pragma unroll
++                for (int e = 0; e < 8; ++e) {
++                    const float pv = buf[(mem ^ 1) * 1024 + ((c * 8 + e) * 2 + hh) * 16 + n];
++                    f[c][e] = mem == 0 ? f[c][e] + pv : pv - f[c][e];
++                }
++        }
++        lds_barrier();
++    }
++    /* Stride 128: wave bit 1 (layer sl >> 1), pairs 0/2 and 1/3. */
++    for (int pair = 0; pair < 2; ++pair) {
++        const int mem = sl >> 1;
++        if ((sl & 1) == pair) {
++#pragma unroll
++            for (int c = 0; c < kDW / 16; ++c)
++#pragma unroll
++                for (int e = 0; e < 8; ++e)
++                    buf[mem * 1024 + ((c * 8 + e) * 2 + hh) * 16 + n] = f[c][e];
++        }
++        lds_barrier();
++        if ((sl & 1) == pair) {
++#pragma unroll
++            for (int c = 0; c < kDW / 16; ++c)
++#pragma unroll
++                for (int e = 0; e < 8; ++e) {
++                    const float pv = buf[(mem ^ 1) * 1024 + ((c * 8 + e) * 2 + hh) * 16 + n];
++                    f[c][e] = mem == 0 ? f[c][e] + pv : pv - f[c][e];
++                }
++        }
++        lds_barrier();
++    }
++#pragma unroll
++    for (int c = 0; c < kDW / 16; ++c)
++#pragma unroll
++        for (int e = 0; e < 8; ++e) {
++            f[c][e] = f[c][e] * 0.0625f;   /* 1 / sqrt(256) */
++            if constexpr (INV)
++                if (flip_dim(64 * sl + 16 * c + 8 * hh + e)) f[c][e] = -f[c][e];
++        }
++}
++
++/* Q fragments with the rotated cache's query transform: load the row into the WMMA map in f32
++ * and, when the keys are stored rotated (rot bit 0), apply rad_kv_i4r_fwd once and round back to
++ * bf16. The workgroup's four waves hold the whole 256 dims; `buf` is 8 KiB of LDS scratch. */
++__device__ __forceinline__ void load_q_rot(const uint16_t* q, long q_r, long q_h, int align_flags,
++                                           int r, int head, int sl, int hh, int n, bool hv, int rot,
++                                           float* buf, v8s_t (&qf)[kDW / 16]) {
++    load_q<false>(q, q_r, q_h, align_flags, r, head, sl, hh, hv, qf);
++    if (!(rot & RAD_KV_I4R_ROT_K)) return;
++    float f[kDW / 16][8];
++#pragma unroll
++    for (int c = 0; c < kDW / 16; ++c)
++#pragma unroll
++        for (int e = 0; e < 8; ++e) f[c][e] = bf16_to_f32((uint16_t)qf[c][e]);
++    rot_frag_tile<false>(f, sl, hh, n, buf);
++#pragma unroll
++    for (int c = 0; c < kDW / 16; ++c) {
++        if (!hv) {
++            qf[c] = (v8s_t){ 0, 0, 0, 0, 0, 0, 0, 0 };
++            continue;
++        }
++        qf[c] = __builtin_bit_cast(v8s_t, (r4d_u32x4){
++            f16x2_pack(f[c][0], f[c][1]), f16x2_pack(f[c][2], f[c][3]),
++            f16x2_pack(f[c][4], f[c][5]), f16x2_pack(f[c][6], f[c][7]) });
++    }
++}
++
+ /* Rotate both 128-wide bf16-rounded halves of one D=256 head (each held 4 consecutive dims per
+  * lane) and write symmetric int8 codes and f32 scale(s) at group 128 or 256, matching
+  * had_quant_act_i8g bit for bit. */
+@@ -904,7 +1093,13 @@ __device__ __forceinline__ void mqa_sparse_h256_fp8_body() {
+ 
+ /* ====================================================================== bf16 path (KT = 16) */
+ 
+-template <bool H8>
++/* BITS is 0 for the bf16 [K | V] cache, 4 for i4r and 6 for i6r: the same 16-key tile and
++ * WMMA path over the rotated cache's rows (abi/rad_kv_i4r.h), whose K and V decode to bf16
++ * midrise levels (c + 0.5) with one f16 scale each per token; the scales fold into the scores
++ * (K) and the probabilities before bf16 rounding (V), as the fp8_ds path folds its group
++ * scales. The query is rotated once at load and the output un-rotated once (merge when split,
++ * before the BF16 store when not), so the model's operands and output stay in its basis. */
++template <int BITS, bool H8>
+ __device__ __forceinline__ void mqa_sparse_h256_bf16_body() {
+     /* Total LDS: 8448 (s_kv) + (2048 or 4096) (s_x) + 16 (s_ok) = 10512 B (H8) or 12560 B (H16). */
+     __shared__ KvTileBf16 s_kv;
+@@ -912,7 +1107,7 @@ __device__ __forceinline__ void mqa_sparse_h256_bf16_body() {
+     __shared__ __align__(8)  uint32_t s_ok[kWaves]; /* wave sl's 4-bit valid mask */
+ 
+     static_assert(sizeof(s_kv) + sizeof(s_x) + sizeof(s_ok) <= 12800,
+-                  "bf16 LDS budget exceeded 10 WGs/WGP target");
++                  "bf16/rot LDS budget exceeded 10 WGs/WGP target");
+ 
+     const int tid = (int)threadIdx.x, lane = tid & 31;
+     const int sl = __builtin_amdgcn_readfirstlane(tid >> 5);
+@@ -947,7 +1142,13 @@ __device__ __forceinline__ void mqa_sparse_h256_bf16_body() {
+             }
+             return;
+         }
+-        if (nkt > 0) load_q<false>(M->q, M->q_r, M->q_h, align_flags, r, head, sl, hh, hv, qf);
++        if (nkt > 0) {
++            if constexpr (BITS)
++                load_q_rot(M->q, M->q_r, M->q_h, align_flags, r, head, sl, hh, n, hv, M->rot,
++                           (float*)s_kv.k, qf);
++            else
++                load_q<false>(M->q, M->q_r, M->q_h, align_flags, r, head, sl, hh, hv, qf);
++        }
+         kv = M->kv;
+         kv_p = M->kv_p;
+         kv_t = M->kv_t;
+@@ -970,6 +1171,7 @@ __device__ __forceinline__ void mqa_sparse_h256_bf16_body() {
+     r4d_u32x4 raw_k[4], raw_v[4];
+     uint32_t ok_bits = 0u;
+     int32_t s_lane = -1;
++    uint32_t sc_lane = 0u;
+ 
+     auto fetch_slots = [&](int kt) __attribute__((always_inline)) {
+         const int base_k = k0 + kt * 16;
+@@ -989,6 +1191,44 @@ __device__ __forceinline__ void mqa_sparse_h256_bf16_body() {
+ 
+     auto fetch_kv = [&]() __attribute__((always_inline)) {
+         ok_bits = 0u;
++        if constexpr (BITS) {
++            /* Rotated rows: lane l decodes dims 8 l .. 8 l + 7 of K and V from the nibble plane
++             * (and, at 6 bits, the chunk's high-pair dword); lane < 4 reads its key's two f16
++             * scales. The bf16 path's raw_k / raw_v layout is the same 16 bytes a lane. */
++            constexpr int kScaleOff = kD * BITS / 4;
++            const uint8_t* rp[4];
++#pragma unroll
++            for (int j = 0; j < 4; ++j) {
++                const int s = __builtin_amdgcn_readlane(s_lane, j);
++                rp[j] = slot_to_row(kv, kv_p, kv_t, bs, max_slots, align_flags, s);
++                if (rp[j]) ok_bits |= (1u << j);
++            }
++            sc_lane = 0u;
++            if (lane < 4 && rp[lane])
++                sc_lane = *(g_u32)(rp[lane] + kScaleOff);
++#pragma unroll
++            for (int j = 0; j < 4; ++j) {
++                if (rp[j]) {
++                    const uint8_t* r = rp[j];
++                    const uint32_t scw = __builtin_amdgcn_readlane(sc_lane, j);
++                    const float ks = rot_f16_to_f32(scw & 0xffffu);
++                    const float vs = rot_f16_to_f32(scw >> 16);
++                    const uint32_t klo = *(g_u32)(r + 4 * lane);
++                    const uint32_t vlo = *(g_u32)(r + kD / 2 + 4 * lane);
++                    uint32_t khi = 0u, vhi = 0u;
++                    if constexpr (BITS == 6) {
++                        khi = *(g_u32)(r + kD + 4 * (lane >> 1));
++                        vhi = *(g_u32)(r + kD + kD / 4 + 4 * (lane >> 1));
++                    }
++                    raw_k[j] = rot8_levels_f16<BITS>(klo, khi, lane & 1, ks);
++                    raw_v[j] = rot8_levels_f16<BITS>(vlo, vhi, lane & 1, vs);
++                } else {
++                    raw_k[j] = (r4d_u32x4){ 0u, 0u, 0u, 0u };
++                    raw_v[j] = (r4d_u32x4){ 0u, 0u, 0u, 0u };
++                }
++            }
++            return;
++        }
+         if (align_flags & 32) {
+             uint32_t off[4];
+             const uint32_t kv_t32 = (uint32_t)kv_t;
+@@ -1076,7 +1316,7 @@ __device__ __forceinline__ void mqa_sparse_h256_bf16_body() {
+         sched_barrier();
+ #pragma unroll
+         for (int c = 0; c < kDW / 16; ++c)
+-            sacc = wmma_bf16(__builtin_bit_cast(v8s_t, rk[c]), qf[c], sacc);
++            sacc = wmma_dt<BITS>(__builtin_bit_cast(v8s_t, rk[c]), qf[c], sacc);
+         if constexpr (H8) {
+             /* Keep all QK WMMAs convergent under full EXEC=0xffffffff (see fp8_ds H8 comment). */
+             asm volatile("" : "+v"(sacc));
+@@ -1130,20 +1370,22 @@ __device__ __forceinline__ void mqa_sparse_h256_bf16_body() {
+                 for (int e = 0; e < 4; ++e) tot[e] = w == 0 ? v[e] : tot[e] + v[e];
+             }
+             const uint32_t ok_me = s_ok[hh * 2 + half_me];
++#pragma unroll
++            for (int e = 0; e < 4; ++e) tot[e] *= sscale;
+             float sv[4];
+             if (__builtin_amdgcn_ballot_w32(ok_me != 0xfu) == 0u) {
+                 if (all_hv) {
+ #pragma unroll
+-                    for (int e = 0; e < 4; ++e) sv[e] = tot[e] * sscale;
++                    for (int e = 0; e < 4; ++e) sv[e] = tot[e];
+                 } else {
+ #pragma unroll
+-                    for (int e = 0; e < 4; ++e) sv[e] = hv8 ? tot[e] * sscale : -__builtin_inff();
++                    for (int e = 0; e < 4; ++e) sv[e] = hv8 ? tot[e] : -__builtin_inff();
+                 }
+             } else {
+                 const uint32_t m_me = hv8 ? ok_me : 0u;
+ #pragma unroll
+                 for (int e = 0; e < 4; ++e)
+-                    sv[e] = ((m_me >> e) & 1u) ? tot[e] * sscale : -__builtin_inff();
++                    sv[e] = ((m_me >> e) & 1u) ? tot[e] : -__builtin_inff();
+             }
+             float mx = max4_f32(sv);
+             mx = fmaxf(mx, r4d_xor_lane<8>(mx));
+@@ -1157,8 +1399,8 @@ __device__ __forceinline__ void mqa_sparse_h256_bf16_body() {
+             const float p3 = ex2(sv[3] - mn_safe);
+             const float ps_me = (p0 + p1) + (p2 + p3);
+             ps = ps_me + r4d_xor_lane<8>(ps_me);
+-            const uint32_t pf_me0 = bf16x2_rne(p0, p1);
+-            const uint32_t pf_me1 = bf16x2_rne(p2, p3);
++            const uint32_t pf_me0 = BITS ? f16x2_pack(p0, p1) : bf16x2_rne(p0, p1);
++            const uint32_t pf_me1 = BITS ? f16x2_pack(p2, p3) : bf16x2_rne(p2, p3);
+             pf_w = (r4d_u32x4){
+                 pf_me0, pf_me1,
+                 r4d_xor_lane_u32<8>(pf_me0), r4d_xor_lane_u32<8>(pf_me1),
+@@ -1175,20 +1417,22 @@ __device__ __forceinline__ void mqa_sparse_h256_bf16_body() {
+             }
+             const u32x2_t ok_pair = *(const u32x2_t*)(s_ok + hh * 2);
+             const uint32_t ok = (ok_pair[0] & 0xfu) | ((ok_pair[1] & 0xfu) << 4);
++#pragma unroll
++            for (int e = 0; e < 8; ++e) tot[e] *= sscale;
+             float sv[8];
+             if (__builtin_amdgcn_ballot_w32(ok != 0xffu) == 0u) {
+                 if (all_hv) {
+ #pragma unroll
+-                    for (int e = 0; e < 8; ++e) sv[e] = tot[e] * sscale;
++                    for (int e = 0; e < 8; ++e) sv[e] = tot[e];
+                 } else {
+ #pragma unroll
+-                    for (int e = 0; e < 8; ++e) sv[e] = hv ? tot[e] * sscale : -__builtin_inff();
++                    for (int e = 0; e < 8; ++e) sv[e] = hv ? tot[e] : -__builtin_inff();
+                 }
+             } else {
+                 const uint32_t m0 = hv ? ok : 0u;
+ #pragma unroll
+                 for (int e = 0; e < 8; ++e)
+-                    sv[e] = ((m0 >> e) & 1u) ? tot[e] * sscale : -__builtin_inff();
++                    sv[e] = ((m0 >> e) & 1u) ? tot[e] : -__builtin_inff();
+             }
+             float mx = max8_f32(sv);
+             mx = fmaxf(mx, swap16(mx));
+@@ -1202,7 +1446,10 @@ __device__ __forceinline__ void mqa_sparse_h256_bf16_body() {
+                 const float pb = ex2(sv[e + 1] - mn_safe);
+                 ps0 += pa;
+                 ps1 += pb;
+-                pf_w[e >> 1] = bf16x2_rne(pa, pb);
++                if constexpr (BITS)
++                    pf_w[e >> 1] = f16x2_pack(pa, pb);
++                else
++                    pf_w[e >> 1] = bf16x2_rne(pa, pb);
+             }
+             ps = ps0 + ps1;
+         }
+@@ -1231,25 +1478,87 @@ __device__ __forceinline__ void mqa_sparse_h256_bf16_body() {
+         sched_barrier();
+ #pragma unroll
+         for (int c = 0; c < kDW / 16; ++c)
+-            o[c] = wmma_bf16(__builtin_bit_cast(v8s_t, rv[c]), pf, o[c]);
++            o[c] = wmma_dt<BITS>(__builtin_bit_cast(v8s_t, rv[c]), pf, o[c]);
+     }
+ 
+     const float lt = l + swap16(l);
++    if constexpr (BITS) {
++        /* Unsplit launches have no merge to un-rotate the output; do it once here (when V was
++         * stored rotated), before the BF16 store and the fused quantiser epilogue read it. */
++        if (!meta_karg()->part && (meta_karg()->rot & RAD_KV_I4R_ROT_V)) {
++            float f[kDW / 16][8];
++#pragma unroll
++            for (int c = 0; c < kDW / 16; ++c)
++#pragma unroll
++                for (int e = 0; e < 8; ++e) f[c][e] = o[c][e];
++            rot_frag_tile<true>(f, sl, hh, n, (float*)s_kv.k);
++#pragma unroll
++            for (int c = 0; c < kDW / 16; ++c)
++#pragma unroll
++                for (int e = 0; e < 8; ++e) o[c][e] = f[c][e];
++        }
++    }
+     store_output(r, sp, hg, n, head, sl, lane, hh, hv, o, m, lt, s_kv.out);
+ }
+ 
+-template <bool FP8, bool H8, class CH>
++template <int MODE, bool H8, class CH>
+ __global__ __launch_bounds__(kThreads) R4D_WAVES(H8 ? 6 : 5)
+ void mqa_sparse_h256_kernel(Meta M) {
+     /* mqa_karg() reloads Meta fields from a copied kernarg base register after the wait, so
+      * keep r4d_chain_wait() here to satisfy chain_scalar_audit. */
+     if (CH::on) r4d_chain_wait();
+     (void)M;
+-    if constexpr (FP8) mqa_sparse_h256_fp8_body<H8>();
+-    else               mqa_sparse_h256_bf16_body<H8>();
++    if constexpr (MODE == 1) mqa_sparse_h256_fp8_body<H8>();
++    else mqa_sparse_h256_bf16_body<MODE == 2 ? 4 : MODE == 3 ? 6 : 0, H8>();
+     if (CH::on) r4d_chain_done();
+ }
+ 
++/* One in-lane FWHT cross-lane stage of the merge kernel's 256-wide row map (lane l holds dims
++ * 4 l .. +3 and 128 + 4 l .. +3): dim stride 4 MASK is lane bit log2(MASK). */
++template <int MASK>
++__device__ __forceinline__ void unrot_merge_x(float (&v)[8], int lane) {
++    const uint32_t sm = (lane & MASK) ? 0x80000000u : 0u;
++#pragma unroll
++    for (int i = 0; i < 8; ++i) {
++        const float o = r4d_xor_lane<MASK>(v[i]);
++        v[i] = __uint_as_float(__float_as_uint(v[i]) ^ sm) + o;
++    }
++}
++
++/* x = R^T y (rad_kv_i4r_inv) for a merged (row, head) in the merge kernel's map: v[0..3] are dims
++ * 4 lane .. +3 and v[4..7] dims 128 + 4 lane .. +3. Stages 1-2 are in lane, 4..64 are lane xors
++ * 1, 2, 4, 8, 16, and 128 joins the two halves; then * 1/16 and the sign table. */
++__device__ __forceinline__ void unrot_merge8(float (&v)[8], int lane) {
++#pragma unroll
++    for (int h = 1; h < 4; h <<= 1)
++#pragma unroll
++        for (int base = 0; base < 8; base += 4)
++#pragma unroll
++            for (int q = 0; q < 4; ++q)
++                if ((q & h) == 0) {
++                    const float a = v[base + q], b = v[base + q + h];
++                    v[base + q] = a + b;
++                    v[base + q + h] = a - b;
++                }
++    unrot_merge_x<1>(v, lane);
++    unrot_merge_x<2>(v, lane);
++    unrot_merge_x<4>(v, lane);
++    unrot_merge_x<8>(v, lane);
++    unrot_merge_x<16>(v, lane);
++#pragma unroll
++    for (int q = 0; q < 4; ++q) {
++        const float a = v[q], b = v[4 + q];
++        v[q] = a + b;
++        v[4 + q] = a - b;
++    }
++#pragma unroll
++    for (int i = 0; i < 8; ++i) {
++        const int d = i < 4 ? 4 * lane + i : 128 + 4 * lane + (i - 4);
++        v[i] = v[i] * 0.0625f;             /* 1 / sqrt(256) */
++        if ((r4d_i4r::kSigns[d >> 5] >> (d & 31)) & 1u) v[i] = -v[i];
++    }
++}
++
+ /* The split partials of a (row, head) merged in chunk order: one wave (32 lanes), each lane
+  * owning 8 dims (two contiguous float4 chunks covering dims 0..127 and 128..255). */
+ __device__ __forceinline__ void mqa_sparse_h256_merge_body(Meta M) {
+@@ -1356,10 +1665,13 @@ __device__ __forceinline__ void mqa_sparse_h256_merge_body(Meta M) {
+ 
+     const float inv = den > 0.0f ? 1.0f / den : 0.0f;
+     uint16_t* op = M.out + (long)r * M.o_r + (long)head * M.o_h;
+-    const uint32_t pk0a = bf16x2_rne(acc0[0] * inv, acc0[1] * inv);
+-    const uint32_t pk0b = bf16x2_rne(acc0[2] * inv, acc0[3] * inv);
+-    const uint32_t pk1a = bf16x2_rne(acc1[0] * inv, acc1[1] * inv);
+-    const uint32_t pk1b = bf16x2_rne(acc1[2] * inv, acc1[3] * inv);
++    float ov[8] = { acc0[0] * inv, acc0[1] * inv, acc0[2] * inv, acc0[3] * inv,
++                    acc1[0] * inv, acc1[1] * inv, acc1[2] * inv, acc1[3] * inv };
++    if (M.rot & RAD_KV_I4R_ROT_V) unrot_merge8(ov, lane);
++    const uint32_t pk0a = bf16x2_rne(ov[0], ov[1]);
++    const uint32_t pk0b = bf16x2_rne(ov[2], ov[3]);
++    const uint32_t pk1a = bf16x2_rne(ov[4], ov[5]);
++    const uint32_t pk1b = bf16x2_rne(ov[6], ov[7]);
+     if (M.align_flags & 2) {
+         *(g_u32x2)(op + lane * 4)       = (u32x2_t){ pk0a, pk0b };
+         *(g_u32x2)(op + 128 + lane * 4) = (u32x2_t){ pk1a, pk1b };
+@@ -1417,11 +1729,11 @@ int split_chunk(long max_sel) {
+     return (int)std::max<long>(c, kMinChunk);
+ }
+ 
+-template <bool FP8, bool H8>
++template <int MODE, bool H8>
+ int emit_mqa_main(RadStream s, bool chain_main, dim3 grid, Meta m) {
+     return chain_main
+-        ? R4D_EMIT(s, (mqa_sparse_h256_kernel<FP8, H8, r4dchain>),     grid, dim3(kThreads), 0, m)
+-        : R4D_EMIT(s, (mqa_sparse_h256_kernel<FP8, H8, R4dUnchained>), grid, dim3(kThreads), 0, m);
++        ? R4D_EMIT(s, (mqa_sparse_h256_kernel<MODE, H8, r4dchain>),     grid, dim3(kThreads), 0, m)
++        : R4D_EMIT(s, (mqa_sparse_h256_kernel<MODE, H8, R4dUnchained>), grid, dim3(kThreads), 0, m);
+ }
+ 
+ } /* namespace */
+@@ -1457,12 +1769,20 @@ extern "C" int r4d_rad_mqa_attn_sparse_h256(const RadArgs* a, RadStream s) {
+     const char* dt   = r4d_gets(a, "dtype");
+ 
+     bool fp8 = false;
++    int rbits = 0;
+     if (kvd && *kvd) {
+         if (!std::strcmp(kvd, "fp8_ds")) fp8 = true;
++        else if (!std::strcmp(kvd, "i4r")) rbits = 4;
++        else if (!std::strcmp(kvd, "i6r")) rbits = 6;
+         else if (std::strcmp(kvd, "bf16")) return R4D_NO(RAD_E_UNSUPPORTED);
+     }
++    if (!fp8 && rbits == 0) {
++        if (kv->dtype == RAD_I4R) rbits = 4;
++        else if (kv->dtype == RAD_I6R) rbits = 6;
++    }
+     if (dt && *dt && std::strcmp(dt, "bf16")) return R4D_NO(RAD_E_UNSUPPORTED);
+-    if (q->dtype != RAD_BF16 || out->dtype != RAD_BF16 || kv->dtype != (fp8 ? RAD_U8 : RAD_BF16) ||
++    const uint32_t want_kv = fp8 ? RAD_U8 : rbits == 4 ? RAD_I4R : rbits == 6 ? RAD_I6R : RAD_BF16;
++    if (q->dtype != RAD_BF16 || out->dtype != RAD_BF16 || kv->dtype != want_kv ||
+         slots->dtype != RAD_I32 || len->dtype != RAD_I32)
+         return R4D_NO(RAD_E_DTYPE);
+     if (M < 1 || M > 65535 || heads < 1 || heads > 64 || D != kD || bs < 1) return R4D_NO(RAD_E_SHAPE);
+@@ -1509,7 +1829,8 @@ extern "C" int r4d_rad_mqa_attn_sparse_h256(const RadArgs* a, RadStream s) {
+         }
+         if (((uintptr_t)oq->data & 3) || (oq_r & 3)) return R4D_NO(RAD_E_UNSUPPORTED);
+     }
+-    const long row = fp8 ? 2 * kD + 4 * (2 * kD / 128) : 2 * kD;
++    const long row = fp8 ? 2 * kD + 4 * (2 * kD / 128)
++                    : rbits ? rad_kvr_row_bytes(kD, rbits) : 2 * kD;
+     if (kv->rank != 4 || kv->shape[0] < 1 || kv->shape[1] != 1 || kv->shape[2] != bs ||
+         kv->shape[3] < row || kv->stride[3] != 1 || kv->stride[2] < row ||
+         kv->stride[0] < bs * kv->stride[2] || (long)kv->shape[0] * bs > INT_MAX)
+@@ -1519,8 +1840,10 @@ extern "C" int r4d_rad_mqa_attn_sparse_h256(const RadArgs* a, RadStream s) {
+         slots->stride[0] < slots->shape[1] * slots->stride[1])
+         return R4D_NO(RAD_E_SHAPE);
+     if (len->rank != 1 || len->shape[0] < M || len->stride[0] < 1) return R4D_NO(RAD_E_SHAPE);
+-    /* Key rows are read 16 bytes at a time (bf16 K/V halves or fp8 K/V + float4 scales). */
+-    const long eb = fp8 ? 1 : 2, al = 16;
++    /* Key rows are read 16 bytes at a time (bf16 K/V halves or fp8 K/V + float4 scales); a
++     * rotated row (260 or 388 bytes) is 4 bytes at a time (nibble/high-pair dwords and a scale
++     * word). */
++    const long eb = (fp8 || rbits) ? 1 : 2, al = rbits ? 4 : 16;
+     if (((uintptr_t)kv->data % al) || (kv->stride[0] * eb) % al || (kv->stride[2] * eb) % al)
+         return R4D_NO(RAD_E_UNSUPPORTED);
+ 
+@@ -1548,6 +1871,7 @@ extern "C" int r4d_rad_mqa_attn_sparse_h256(const RadArgs* a, RadStream s) {
+     m.max_sel = (int)slots->shape[1];
+     m.max_slots = (int)((long)kv->shape[0] * bs);
+     m.sscale = scale * 1.4426950408889634f;
++    m.rot = rbits ? rad_kv_i4r_rot_mask() : 0;
+     m.chunk = m.max_sel;
+     m.splits = 1;
+     if (M <= kSplitRowsWide) {
+@@ -1576,11 +1900,16 @@ extern "C" int r4d_rad_mqa_attn_sparse_h256(const RadArgs* a, RadStream s) {
+     const dim3 grid(gx, (unsigned)m.splits, (unsigned)hg);
+     const bool chain_req = r4d_geti_or(a, "chain", 0) != 0 && M <= 32;
+     const bool h8 = heads <= 8;
+-    const int rc = fp8
+-        ? (h8 ? emit_mqa_main<true,  true>(s, chain_req, grid, m)
+-              : emit_mqa_main<true,  false>(s, chain_req, grid, m))
+-        : (h8 ? emit_mqa_main<false, true>(s, chain_req, grid, m)
+-              : emit_mqa_main<false, false>(s, chain_req, grid, m));
++    const int mode = fp8 ? 1 : rbits == 4 ? 2 : rbits == 6 ? 3 : 0;
++    int rc;
++    if (h8) rc = mode == 1 ? emit_mqa_main<1, true>(s, chain_req, grid, m)
++                  : mode == 2 ? emit_mqa_main<2, true>(s, chain_req, grid, m)
++                  : mode == 3 ? emit_mqa_main<3, true>(s, chain_req, grid, m)
++                              : emit_mqa_main<0, true>(s, chain_req, grid, m);
++    else    rc = mode == 1 ? emit_mqa_main<1, false>(s, chain_req, grid, m)
++                  : mode == 2 ? emit_mqa_main<2, false>(s, chain_req, grid, m)
++                  : mode == 3 ? emit_mqa_main<3, false>(s, chain_req, grid, m)
++                              : emit_mqa_main<0, false>(s, chain_req, grid, m);
+     if (rc != RAD_OK || !m.part) return rc;
+     const uint32_t mgx = r4d_cliff_rows((uint32_t)M, (uint32_t)heads, 1u);
+     const dim3 mgrid(mgx, (unsigned)heads);
+diff --git a/libr4d/r4d_rows.cpp b/libr4d/r4d_rows.cpp
+index 5f8b95cd..e8b3644e 100644
+--- a/libr4d/r4d_rows.cpp
++++ b/libr4d/r4d_rows.cpp
+@@ -1741,6 +1741,14 @@ static const RadConstraint cMqaSparseFp8ds[] = { C_GE("M", 1), C_LE("M", 65535),
+                                                  C_LE("heads", 64), C_EQ("head_dim", 256),
+                                                  C_GE("block_size", 1), C_IN("dtype", "bf16"),
+                                                  C_IN("kv_dtype", "fp8_ds") };
++static const RadConstraint cMqaSparseI4r[] = { C_GE("M", 1), C_LE("M", 65535), C_GE("heads", 1),
++                                               C_LE("heads", 64), C_EQ("head_dim", 256),
++                                               C_GE("block_size", 1), C_IN("dtype", "bf16"),
++                                               C_IN("kv_dtype", "i4r") };
++static const RadConstraint cMqaSparseI6r[] = { C_GE("M", 1), C_LE("M", 65535), C_GE("heads", 1),
++                                               C_LE("heads", 64), C_EQ("head_dim", 256),
++                                               C_GE("block_size", 1), C_IN("dtype", "bf16"),
++                                               C_IN("kv_dtype", "i6r") };
+ static const RadConstraint cDsaQuantPow2[] = { C_GE("M", 1), C_GE("n", 1), C_LE("n", 4096),
+                                                C_IN("dtype", "bf16") };
+ static const RadConstraint cKvStoreFp8ds[] = { C_GE("M", 1), C_GE("head_dim", 128),
+@@ -3368,6 +3376,16 @@ ROW_DEV_NOTUNE("mqa_attn_sparse_h256_fp8ds", "mqa_attn_sparse", "attn",
+     "head_dim=256, kv_dtype=fp8_ds [K e4m3 | V e4m3 | 4 f32 scales], heads 1..64, block_size>=1",
+     "bf16 q & out, u8 cache, i32 slots & length; f32 online softmax, p rounded to bf16 before PV",
+     R4D_PRIO_ONLY, cMqaSparseFp8ds, r4d_rad_mqa_attn_sparse_h256, r4d_rad_mqa_attn_sparse_h256_scratch, nullptr, nullptr, nullptr),
++ROW_DEV_NOTUNE("mqa_attn_sparse_h256_i4r", "mqa_attn_sparse", "attn",
++    "the same over kv_store_i4r's 260-byte rows: K and V decoded to bf16 midrise levels with their f16 scales, the query rotated once and the output un-rotated once",
++    "head_dim=256, kv_dtype=i4r (K and V rotated to 4-bit midrise codes, one f16 scale each), heads 1..64, block_size>=1",
++    "bf16 q & out, i4r cache, i32 slots & length; f32 online softmax, p rounded to bf16 before PV",
++    R4D_PRIO_ONLY, cMqaSparseI4r, r4d_rad_mqa_attn_sparse_h256, r4d_rad_mqa_attn_sparse_h256_scratch, nullptr, nullptr, nullptr),
++ROW_DEV_NOTUNE("mqa_attn_sparse_h256_i6r", "mqa_attn_sparse", "attn",
++    "the same over kv_store_i6r's 388-byte rows: 6-bit midrise codes in low and high-pair planes, the query rotated once and the output un-rotated once",
++    "head_dim=256, kv_dtype=i6r (K and V rotated to 6-bit midrise codes, one f16 scale each), heads 1..64, block_size>=1",
++    "bf16 q & out, i6r cache, i32 slots & length; f32 online softmax, p rounded to bf16 before PV",
++    R4D_PRIO_ONLY, cMqaSparseI6r, r4d_rad_mqa_attn_sparse_h256, r4d_rad_mqa_attn_sparse_h256_scratch, nullptr, nullptr, nullptr),
+ ROW_DEV_NOTUNE("dsa_quant_pow2_e4m3", "dsa_quant", "attn",
+     "rows to E4M3 at one power-of-two f32 scale a row, no transform: a wave a row",
+     "n 1..4096; x [R, n] or [rows, k n] read as k rows",
+@@ -7029,6 +7047,7 @@ extern "C" int rad_kernel_chain(int i) {
+         "gdp_gate_norm_had_quant_i8g", "wres_write_bf16",
+         "gdp_update_k128_bf16",
+         "mqa_attn_sparse_h256_bf16", "mqa_attn_sparse_h256_fp8ds",
++        "mqa_attn_sparse_h256_i4r", "mqa_attn_sparse_h256_i6r",
+         "dsa_index_store_fp8", "dsa_token_score_fp8_h4", "dsa_token_select_nemo_i32",
+         "dsa_quant_pow2_e4m3", "kv_store_fp8ds",
+         /* Gemma 3's decode layer: the GELU product, the bf16 cache's store, the 128-wide q|k|v
+diff --git a/libr4d/r4d_selftest.cpp b/libr4d/r4d_selftest.cpp
+index 6deee522..99d58341 100644
+--- a/libr4d/r4d_selftest.cpp
++++ b/libr4d/r4d_selftest.cpp
+@@ -39766,12 +39766,16 @@ static void kv_store_fp8ds_case(const Plugin& pl) {
+     dfree_all();
+ }
+ 
+-static void mqa_attn_sparse_h256_case(const Plugin& pl, const char* row_name, bool fp8) {
++static void mqa_attn_sparse_h256_case(const Plugin& pl, const char* row_name, bool fp8,
++                                      int rbits = 0, int64_t bs_in = 16, int64_t pages_in = 6) {
+     const RadKernelInfo* r = find(pl, row_name);
+     const RadKernelInfo* oracle = find_libref_row("mqa_attn_sparse");
+     const RadKernelInfo* store = find_libref_row("kv_store_fp8ds");
+-    if (!r || !oracle || !store) { ok(row_name, false, "kernel or oracle missing"); return; }
+-    const int64_t D = 256, bs = 16, pages = 6, slots_n = pages * bs, row = fp8 ? 528 : 2 * D;
++    if (!r || !oracle || (fp8 && !store)) {
++        ok(row_name, false, "kernel or oracle missing"); return;
++    }
++    const int64_t D = 256, bs = bs_in, pages = pages_in, slots_n = pages * bs;
++    const int64_t row = fp8 ? 528 : rbits ? rad_kvr_row_bytes(D, rbits) : 2 * D;
+     const int64_t sel = 80;
+     for (int64_t M : { 2, 20 }) for (int64_t H : { 16, 8, 6, 4 }) {
+         std::vector<uint16_t> kvb((size_t)(slots_n * 2 * D)), q((size_t)(M * H * D));
+@@ -39780,7 +39784,20 @@ static void mqa_attn_sparse_h256_case(const Plugin& pl, const char* row_name, bo
+         for (size_t i = 0; i < q.size(); ++i)
+             q[i] = h_to_bf16(((int)(st_mix32((uint32_t)i * 5 + 9) % 2001) - 1000) * 0.003f);
+         std::vector<uint8_t> hkv;
+-        if (fp8) {
++        if (rbits) {
++            /* Fill the rotated core rows through the host codec (rad_kvr_put, which follows
++             * RADIANCE_KV_I4R_ROTATE as the store and this attention row do). */
++            hkv.assign((size_t)(slots_n * row), 0);
++            float x[256];
++            for (int64_t t = 0; t < slots_n; ++t) {
++                uint8_t* rp = hkv.data() + (size_t)(t * row);
++                for (int64_t d = 0; d < D; ++d) x[d] = h_bf16(kvb[(size_t)(t * 2 * D + d)]);
++                rad_kvr_put(rp, (int)D, rbits, 0, x);
++                for (int64_t d = 0; d < D; ++d)
++                    x[d] = h_bf16(kvb[(size_t)(t * 2 * D + D + d)]);
++                rad_kvr_put(rp, (int)D, rbits, 1, x);
++            }
++        } else if (fp8) {
+             hkv.assign((size_t)(slots_n * row), 0);
+             std::vector<int32_t> sm((size_t)slots_n);
+             for (int64_t i = 0; i < slots_n; ++i) sm[(size_t)i] = (int32_t)i;
+@@ -39807,14 +39824,17 @@ static void mqa_attn_sparse_h256_case(const Plugin& pl, const char* row_name, bo
+         RadArgs probe{};
+         std::vector<RadParam> ps = { PI("M", M), PI("heads", H), PI("head_dim", D), PI("block_size", bs),
+                                      PF("scale", 0.0625), PS("dtype", "bf16"),
+-                                     PS("kv_dtype", fp8 ? "fp8_ds" : "bf16") };
++                                     PS("kv_dtype", fp8 ? "fp8_ds"
++                                                        : rbits ? (rbits == 6 ? "i6r" : "i4r")
++                                                                : "bf16") };
+         probe.p = ps.data(); probe.n_p = (int)ps.size();
+         const int64_t sb = r->scratch ? r->scratch(&probe) : 0;
+         void* dsc = sb > 0 ? dalloc((size_t)sb) : nullptr;
+         if (!dkv || !dq || !dsl || !dl || !d_o || (sb > 0 && !dsc)) {
+             ok(fmt("%s alloc", row_name).c_str(), false, "hipMalloc failed"); dfree_all(); return;
+         }
+-        const uint32_t kdt = fp8 ? RAD_U8 : RAD_BF16;
++        const uint32_t kdt = fp8 ? RAD_U8
++                           : rbits ? (rbits == 6 ? RAD_I6R : RAD_I4R) : RAD_BF16;
+         std::vector<RadTensor> ht = { T(q.data(), RAD_BF16, { M, H, D }), T(hkv.data(), kdt, { pages, 1, bs, row }),
+                                       T(slots.data(), RAD_I32, { M, sel }), T(len.data(), RAD_I32, { M }),
+                                       T(ho.data(), RAD_BF16, { M, H * D }) };
+@@ -43589,6 +43609,14 @@ static void device_phase(const Plugin& pl) {
+             mqa_attn_sparse_h256_case(pl, "mqa_attn_sparse_h256_bf16", false);
+         if (sel("mqa_attn_sparse_h256_fp8ds"))
+             mqa_attn_sparse_h256_case(pl, "mqa_attn_sparse_h256_fp8ds", true);
++        if (sel("mqa_attn_sparse_h256_i4r")) {
++            mqa_attn_sparse_h256_case(pl, "mqa_attn_sparse_h256_i4r", false, 4);
++            mqa_attn_sparse_h256_case(pl, "mqa_attn_sparse_h256_i4r", false, 4, 1, 96);
++        }
++        if (sel("mqa_attn_sparse_h256_i6r")) {
++            mqa_attn_sparse_h256_case(pl, "mqa_attn_sparse_h256_i6r", false, 6);
++            mqa_attn_sparse_h256_case(pl, "mqa_attn_sparse_h256_i6r", false, 6, 1, 96);
++        }
+         if (sel("mla_attn_sparse_bf16")) mla_attn_sparse_case(pl, "mla_attn_sparse_bf16", false);
+         if (sel("mla_attn_sparse_i8"))   mla_attn_sparse_case(pl, "mla_attn_sparse_i8",   true);
+         if (sel("mla_attn_paged_tile_bf16")) {
+diff --git a/libref/ref_sdsa.cpp b/libref/ref_sdsa.cpp
+index b892ab9c..9688e79d 100644
+--- a/libref/ref_sdsa.cpp
++++ b/libref/ref_sdsa.cpp
+@@ -14,6 +14,7 @@
+  */
+ #include "ref_common.h"
+ #include "ref_ops.h"
++#include "rad_kv_i4r.h"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -226,10 +227,17 @@ int ref_mqa_attn_sparse(const RadArgs* a, RadStream) {
+     if (!is_fdt(q->dtype) || out->dtype != q->dtype) return RAD_E_DTYPE;
+     if (slots->dtype != RAD_I32 || len->dtype != RAD_I32) return RAD_E_DTYPE;
+     bool fp8 = false;
++    int rbits = 0;
+     if (kvd && *kvd) {
+         if (!std::strcmp(kvd, "fp8_ds")) {
+             if (kv->dtype != RAD_U8) return RAD_E_DTYPE;
+             fp8 = true;
++        } else if (!std::strcmp(kvd, "i4r")) {
++            if (kv->dtype != RAD_I4R) return RAD_E_DTYPE;
++            rbits = 4;
++        } else if (!std::strcmp(kvd, "i6r")) {
++            if (kv->dtype != RAD_I6R) return RAD_E_DTYPE;
++            rbits = 6;
+         } else if (!std::strcmp(kvd, "bf16")) {
+             if (kv->dtype != RAD_BF16) return RAD_E_DTYPE;
+         } else if (!std::strcmp(kvd, "f32") || !std::strcmp(kvd, "fp32")) {
+@@ -239,10 +247,16 @@ int ref_mqa_attn_sparse(const RadArgs* a, RadStream) {
+         } else {
+             return RAD_E_DTYPE;
+         }
++    } else if (kv->dtype == RAD_I4R) {
++        rbits = 4;
++    } else if (kv->dtype == RAD_I6R) {
++        rbits = 6;
+     } else if (kv->dtype != q->dtype) {
+         return RAD_E_DTYPE;
+     }
+-    if (M < 1 || heads < 1 || D < 1 || bs < 1 || (fp8 && (D % kFp8Group))) return RAD_E_SHAPE;
++    if (M < 1 || heads < 1 || D < 1 || bs < 1 || (fp8 && (D % kFp8Group)) ||
++        (rbits && !rad_kv_i4r_hd_ok(D)))
++        return RAD_E_SHAPE;
+     if (!std::isfinite(scale) || scale <= 0.0f) return RAD_E_INVAL;
+ 
+     int64_t q_rs = 0, q_hs = 0, o_rs = 0, o_hs = 0, oq_rs = 0, os_rs = 0, qgroup = 0;
+@@ -288,7 +302,8 @@ int ref_mqa_attn_sparse(const RadArgs* a, RadStream) {
+         }
+     }
+     const int64_t groups = 2 * D / kFp8Group;
+-    const int64_t row = fp8 ? 2 * D + 4 * groups : 2 * D;
++    const int64_t row = rbits ? rad_kvr_row_bytes(D, rbits)
++                       : fp8 ? 2 * D + 4 * groups : 2 * D;
+     if (kv->rank != 4 || kv->shape[0] < 1 || kv->shape[1] != 1 || kv->shape[2] != bs ||
+         kv->shape[3] < row || kv->stride[3] != 1 || kv->stride[2] < row ||
+         kv->stride[0] < bs * kv->stride[2])
+@@ -301,9 +316,20 @@ int ref_mqa_attn_sparse(const RadArgs* a, RadStream) {
+     const int64_t max_slots = kv->shape[0] * bs, max_sel = slots->shape[1];
+     const int64_t kv_ps = kv->stride[0], kv_ts = kv->stride[2];
+ 
++    const int rmask = rbits ? rad_kv_i4r_rot_mask() : 0;
++
+     /* Element c of a row's K (c < D) or V (c >= D, as D + c'), dequantized: float(code) * scale is
+-     * exact for a power-of-two scale (§5.1 "Dequant"). */
++     * exact for a power-of-two scale (§5.1 "Dequant"). The rotated caches store y = R x in the
++     * model's-basis product's partner basis; the query is rotated once and the output un-rotated
++     * once, as the device kernel does (abi/rad_kv_i4r.h). */
+     auto kv_at = [&](int64_t kb, int64_t c) -> float {
++        if (rbits) {
++            const uint8_t* rp = (const uint8_t*)kv->data + kb;
++            const int half = c < D ? 0 : 1;
++            const int d = (int)(c < D ? c : c - D);
++            const float s = rad_kvr_scale(rp, (int)D, rbits, half);
++            return ((float)rad_kvr_code(rp, (int)D, rbits, half, d) + 0.5f) * s;
++        }
+         if (!fp8) return ldt(kv, kb + c);
+         const uint8_t* rp = (const uint8_t*)kv->data + kb;
+         float s;
+@@ -315,6 +341,12 @@ int ref_mqa_attn_sparse(const RadArgs* a, RadStream) {
+     for (int64_t rh = 0; rh < M * heads; ++rh) {
+         const int64_t r = rh / heads, h = rh % heads;
+         const int64_t qb = r * q_rs + h * q_hs, ob = r * o_rs + h * o_hs;
++        std::vector<float> qrow;
++        if (rbits) {
++            qrow.resize((size_t)D);
++            for (int64_t c = 0; c < D; ++c) qrow[(size_t)c] = ldt(q, qb + c);
++            if (rmask & RAD_KV_I4R_ROT_K) rad_kv_i4r_fwd(qrow.data(), (int)D);
++        }
+         const int64_t live = std::clamp<int64_t>(ld_int(RAD_I32, len->data, r * len->stride[0]),
+                                                  0, max_sel);
+         std::vector<int64_t> rows;
+@@ -328,7 +360,8 @@ int ref_mqa_attn_sparse(const RadArgs* a, RadStream) {
+             if (sl < 0 || sl >= max_slots) continue;
+             const int64_t kb = (sl / bs) * kv_ps + (sl % bs) * kv_ts;
+             float dot = 0.0f;
+-            for (int64_t c = 0; c < D; ++c) dot += ldt(q, qb + c) * kv_at(kb, c);
++            for (int64_t c = 0; c < D; ++c)
++                dot += (rbits ? qrow[(size_t)c] : ldt(q, qb + c)) * kv_at(kb, c);
+             const float l = dot * scale;
+             mx = std::max(mx, l);
+             rows.push_back(kb);
+@@ -345,6 +378,7 @@ int ref_mqa_attn_sparse(const RadArgs* a, RadStream) {
+                 const float pb = round_dt(q->dtype, p);
+                 for (int64_t c = 0; c < D; ++c) acc[(size_t)c] += pb * kv_at(rows[i], D + c);
+             }
++            if (rbits && (rmask & RAD_KV_I4R_ROT_V)) rad_kv_i4r_inv(acc.data(), (int)D);
+             const float inv = 1.0f / den;
+             for (int64_t c = 0; c < D; ++c) stt(out, ob + c, acc[(size_t)c] * inv);
+         }
+diff --git a/tests/mistrallarge5_test.cpp b/tests/mistrallarge5_test.cpp
+index 53ff3510..1957b8eb 100644
+--- a/tests/mistrallarge5_test.cpp
++++ b/tests/mistrallarge5_test.cpp
+@@ -769,6 +769,86 @@ TEST(mistrallarge5_streams_the_sdsa_core_bf16) {
+     }
+ }
+ 
++/* --kv-cache-dtype i6r / i4r on the SDSA core: the rotated caches (abi/rad_kv_i4r.h) are the
++ * core group's dtype at head_dim 256, 388 and 260 bytes a token and head, 26% and 50% short of
++ * the 528-byte FP8 row; the indexer stays the U8 132-byte group, the stores and attention carry
++ * the dtype's name, and the one-token streamed core (with and without the MTP head's shared
++ * group) keeps its row bytes. */
++TEST(mistrallarge5_declares_the_rotated_sdsa_core_caches) {
++    struct Case { uint32_t dt; const char* name; int64_t row; int64_t pct_smaller; };
++    const Case cases[] = {
++        { RAD_I6R, "i6r", rad_kv_row_elems(RAD_I6R, 256), 26 },
++        { RAD_I4R, "i4r", rad_kv_row_elems(RAD_I4R, 256), 50 },
++    };
++    auto find_core = [](const RadBuilder& b) -> const RecKV* {
++        for (const RecKV& k : b.kv_groups)
++            if (k.name.find("kv_sdsa_core") != std::string::npos) return &k;
++        return nullptr;
++    };
++    auto check_dtype_ops = [](const RadBuilder& b, const char* name) {
++        for (const RecOp& o : b.ops) {
++            if (o.op == "kv_store" || o.op == "kv_store_streamed" || o.op == "mqa_attn_sparse")
++                CHECK_EQ(pstr(&o, "kv_dtype"), std::string(name));
++        }
++    };
++    for (const Case& c : cases) {
++        CHECK_EQ(rad_kv_row_elems(c.dt, 256), c.row);
++        CHECK_EQ((528 - c.row) * 100 / 528, c.pct_smaller);
++        /* Resident: the trunk's core group and the indexer's separate cache. */
++        {
++            Chonk f;
++            f.kv.set("dsa.fp8_kv_cache", "0");
++            RadBuilder b;
++            native_encs(b);
++            RadBuildCtx ctx = build_ctx(0, 1);
++            ctx.kv_dtype = c.dt;
++            REQUIRE_EQ(mistrallarge5::declare(&b, f.meta(), &ctx), RAD_OK);
++            const RecKV* core = find_core(b);
++            REQUIRE(core != nullptr);
++            CHECK_EQ(core->d.dtype, c.dt);
++            CHECK_EQ(core->d.head_dim, 256);
++            CHECK_EQ(core->d.n_head_kv, 1);
++            CHECK_EQ((int64_t)rad_kv_group_row_elems(&core->d), c.row);
++            CHECK_EQ(rad_kv_row_elems(c.dt, 256), c.row);
++            CHECK_EQ(count_ops(b, "kv_store_streamed"), 0);
++            CHECK_EQ(count_ops(b, "kv_resolve"), 0);
++            CHECK_EQ(count_ops(b, "kv_store"), 1);   /* the one SDSA layer of M-M*EMEM- */
++            check_dtype_ops(b, c.name);
++            int index = 0;
++            for (const RecKV& k : b.kv_groups) {
++                if (k.name.find("kv_sdsa_index") == std::string::npos) continue;
++                index++;
++                CHECK_EQ(k.d.dtype, RAD_U8);
++                CHECK_EQ(k.d.head_dim, 66);           /* 132 B: 128 E4M3 + one f32 scale */
++                CHECK_EQ((int64_t)rad_kv_group_row_elems(&k.d), 132);
++            }
++            CHECK_EQ(index, 1);
++        }
++        /* Streamed: one-token core pages, mirror + ring, the MTP head sharing the group. */
++        {
++            Chonk f;
++            f.kv.set("dsa.fp8_kv_cache", "0");
++            RadBuilder b;
++            native_encs(b);
++            RadBuildCtx ctx = build_ctx(0, 1);
++            ctx.kv_dtype = c.dt;
++            ctx.kv_resident_blocks = 4096;
++            ctx.kv_host_tokens = 8192;
++            ctx.max_spec = 3;
++            REQUIRE_EQ(mistrallarge5::declare(&b, f.meta(), &ctx), RAD_OK);
++            CHECK_EQ(count_ops(b, "kv_store_streamed"), 2);
++            CHECK_EQ(count_ops(b, "kv_store"), 2);
++            CHECK_EQ(count_ops(b, "kv_resolve"), 2);
++            CHECK_EQ(mistrallarge5::models[0]->g.kv_stream_layers, 2);
++            const RecKV* core = find_core(b);
++            REQUIRE(core != nullptr);
++            CHECK_EQ(core->d.dtype, c.dt);
++            CHECK_EQ((int64_t)rad_kv_group_row_elems(&core->d), c.row);
++            check_dtype_ops(b, c.name);
++        }
++    }
++}
++
+ /* The MTP head at one, two and four ranks: a serial drafter of depth 3 around one more SDSA and
+  * shortcut MoE at layer 9 (the cut's n_sub), its tensors under mtp_* and mtp_layers.0, its names
+  * under the `mtp` scope; a trunk step of three sequences of 4 rows (a prefill chunk), the history

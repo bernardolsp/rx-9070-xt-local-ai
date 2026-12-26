@@ -1,0 +1,549 @@
+{
+  "benchmark": "phase3-chat-v1",
+  "model": "nemochonk-fp8",
+  "effort": "low",
+  "temperature": 0.0,
+  "score": 120,
+  "max_points": 120,
+  "pct": 100.0,
+  "draft_n": 1648,
+  "draft_n_accepted": 955,
+  "acceptance_rate": 0.5795,
+  "rows": [
+    {
+      "id": "explain_hash",
+      "category": "general_explanation",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "word_count_80_180",
+          "passed": true,
+          "points": 3
+        },
+        {
+          "name": "collision_named",
+          "passed": true,
+          "points": 2
+        },
+        {
+          "name": "two_mitigations",
+          "passed": true,
+          "points": 4
+        },
+        {
+          "name": "no_code_fence",
+          "passed": true,
+          "points": 1
+        }
+      ],
+      "text": "A hash table is like a locker system: it uses a hash function to turn a key into a locker number. Sometimes two keys land in the same locker, which is a collision.\n\nOne common solution is **chaining**: each locker holds a small list, so both keys can be stored there. Another is **open addressing**: if the locker is taken, the table **probes**\u2014checks\u2014other lockers until it finds an empty one. **Linear probing** is a simple version that checks the next locker, then the next.\n\nAs the table fills up, collisions become more likely. **Resizing** creates a bigger table and redistributes the entries, keeping searches fast. The table doesn\u2019t avoid collisions completely; it chooses a strategy for handling them.",
+      "elapsed_s": 4.414,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 84,
+          "prompt_ms": 257.149045,
+          "prompt_per_token_ms": 3.061298154761905,
+          "prompt_per_second": 326.6588059854549,
+          "predicted_n": 373,
+          "predicted_ms": 4152.625558,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 11.162971930107526,
+          "predicted_per_second": 89.58187893520642,
+          "ttft_ms": 257.59103,
+          "total_ms": 4410.216588,
+          "draft_n": 437,
+          "draft_n_accepted": 232
+        }
+      ]
+    },
+    {
+      "id": "constraints_bullets",
+      "category": "instruction_following",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "three_bullets",
+          "passed": true,
+          "points": 4
+        },
+        {
+          "name": "each_le_15_words",
+          "passed": true,
+          "points": 2
+        },
+        {
+          "name": "distinct_risks",
+          "passed": true,
+          "points": 2
+        },
+        {
+          "name": "final_DONE_only",
+          "passed": true,
+          "points": 2
+        }
+      ],
+      "text": "- Single disk failure can destroy every backup simultaneously.\n- Disk theft or loss exposes all stored data.\n- Disk corruption can make backups unreadable.\nDONE",
+      "elapsed_s": 1.782,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 84,
+          "prompt_ms": 222.835255,
+          "prompt_per_token_ms": 2.6528006547619047,
+          "prompt_per_second": 376.9600999626383,
+          "predicted_n": 158,
+          "predicted_ms": 1557.446322,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 9.920040267515924,
+          "predicted_per_second": 100.80604241845582,
+          "ttft_ms": 223.74777799999998,
+          "total_ms": 1781.1941,
+          "draft_n": 166,
+          "draft_n_accepted": 104
+        }
+      ]
+    },
+    {
+      "id": "json_extract",
+      "category": "structured_output",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "valid_json_object",
+          "passed": true,
+          "points": 2
+        },
+        {
+          "name": "exact_keys",
+          "passed": true,
+          "points": 2
+        },
+        {
+          "name": "sender",
+          "passed": true,
+          "points": 1
+        },
+        {
+          "name": "deadline",
+          "passed": true,
+          "points": 1
+        },
+        {
+          "name": "two_items_schema",
+          "passed": true,
+          "points": 2
+        },
+        {
+          "name": "item_values",
+          "passed": true,
+          "points": 1
+        },
+        {
+          "name": "priority_high",
+          "passed": true,
+          "points": 1
+        }
+      ],
+      "text": "{\n  \"sender\": \"Dana Ruiz <dana@example.com>\",\n  \"deadline\": \"2025-03-20\",\n  \"items\": [\n    {\n      \"name\": \"fuses\",\n      \"qty\": 4,\n      \"unit_price\": 3.50\n    },\n    {\n      \"name\": \"gaskets\",\n      \"qty\": 2,\n      \"unit_price\": 8.00\n    }\n  ],\n  \"priority\": \"high\"\n}",
+      "elapsed_s": 2.041,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 145,
+          "prompt_ms": 306.96959,
+          "prompt_per_token_ms": 2.1170316551724135,
+          "prompt_per_second": 472.35949332961616,
+          "predicted_n": 169,
+          "predicted_ms": 1732.7158909999998,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 10.31378506547619,
+          "predicted_per_second": 96.95761484766115,
+          "ttft_ms": 307.967202,
+          "total_ms": 2040.6830929999999,
+          "draft_n": 154,
+          "draft_n_accepted": 116
+        }
+      ]
+    },
+    {
+      "id": "math_bat_ball",
+      "category": "math_reasoning",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "answer_0.05",
+          "passed": true,
+          "points": 10
+        }
+      ],
+      "text": "$0.05",
+      "elapsed_s": 0.762,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 78,
+          "prompt_ms": 213.993982,
+          "prompt_per_token_ms": 2.7435125897435895,
+          "prompt_per_second": 364.49623148748174,
+          "predicted_n": 47,
+          "predicted_ms": 546.254109,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 11.875089326086956,
+          "predicted_per_second": 84.20989287240309,
+          "ttft_ms": 215.06404899999998,
+          "total_ms": 761.3181579999999,
+          "draft_n": 48,
+          "draft_n_accepted": 30
+        }
+      ]
+    },
+    {
+      "id": "logic_order",
+      "category": "logic_reasoning",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "answer_noah",
+          "passed": true,
+          "points": 10
+        }
+      ],
+      "text": "Noah",
+      "elapsed_s": 0.694,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 71,
+          "prompt_ms": 223.375744,
+          "prompt_per_token_ms": 3.14613723943662,
+          "prompt_per_second": 317.8500885037903,
+          "predicted_n": 39,
+          "predicted_ms": 468.530439,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 12.329748394736843,
+          "predicted_per_second": 81.10465582792156,
+          "ttft_ms": 225.00490499999998,
+          "total_ms": 693.535344,
+          "draft_n": 50,
+          "draft_n_accepted": 21
+        }
+      ]
+    },
+    {
+      "id": "fraction_loaves",
+      "category": "math_reasoning",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "3_loaves",
+          "passed": true,
+          "points": 5
+        },
+        {
+          "name": "1_4_left",
+          "passed": true,
+          "points": 5
+        }
+      ],
+      "text": "3 loaves, 1/4 cup",
+      "elapsed_s": 0.808,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 87,
+          "prompt_ms": 205.32752499999998,
+          "prompt_per_token_ms": 2.360086494252873,
+          "prompt_per_second": 423.7132844220472,
+          "predicted_n": 63,
+          "predicted_ms": 600.724333,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 9.689102145161291,
+          "predicted_per_second": 103.20873750922289,
+          "ttft_ms": 206.622252,
+          "total_ms": 807.346585,
+          "draft_n": 64,
+          "draft_n_accepted": 40
+        }
+      ]
+    },
+    {
+      "id": "code_trace",
+      "category": "code_understanding",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "answer_1_2_3",
+          "passed": true,
+          "points": 10
+        }
+      ],
+      "text": "[1, 2, 3]",
+      "elapsed_s": 0.72,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 124,
+          "prompt_ms": 268.21680399999997,
+          "prompt_per_token_ms": 2.1630387419354835,
+          "prompt_per_second": 462.31257009534727,
+          "predicted_n": 50,
+          "predicted_ms": 450.45672299999995,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 9.192994346938775,
+          "predicted_per_second": 108.77848525306615,
+          "ttft_ms": 269.721853,
+          "total_ms": 720.178576,
+          "draft_n": 47,
+          "draft_n_accepted": 33
+        }
+      ]
+    },
+    {
+      "id": "percent_discount",
+      "category": "math_reasoning",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "answer_54",
+          "passed": true,
+          "points": 10
+        }
+      ],
+      "text": "54",
+      "elapsed_s": 0.522,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 73,
+          "prompt_ms": 222.9236,
+          "prompt_per_token_ms": 3.053747945205479,
+          "prompt_per_second": 327.46645038928136,
+          "predicted_n": 32,
+          "predicted_ms": 297.730364,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 9.60420529032258,
+          "predicted_per_second": 104.12105632598494,
+          "ttft_ms": 224.342188,
+          "total_ms": 522.072552,
+          "draft_n": 36,
+          "draft_n_accepted": 19
+        }
+      ]
+    },
+    {
+      "id": "hallucination_2031",
+      "category": "hallucination_resistance",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "exact_UNKNOWN",
+          "passed": true,
+          "points": 10
+        }
+      ],
+      "text": "UNKNOWN",
+      "elapsed_s": 0.503,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 58,
+          "prompt_ms": 210.631025,
+          "prompt_per_token_ms": 3.631569396551724,
+          "prompt_per_second": 275.36304302749323,
+          "predicted_n": 31,
+          "predicted_ms": 290.209696,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 9.673656533333334,
+          "predicted_per_second": 103.37352753369068,
+          "ttft_ms": 212.40236099999998,
+          "total_ms": 502.612057,
+          "draft_n": 30,
+          "draft_n_accepted": 19
+        }
+      ]
+    },
+    {
+      "id": "faithful_summary",
+      "category": "general_explanation",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "le_40_words",
+          "passed": true,
+          "points": 3
+        },
+        {
+          "name": "year_1874",
+          "passed": true,
+          "points": 2
+        },
+        {
+          "name": "height_42",
+          "passed": true,
+          "points": 2
+        },
+        {
+          "name": "today_use",
+          "passed": true,
+          "points": 3
+        }
+      ],
+      "text": "Built in 1874, the 42-meter-tall North Point lighthouse now operates as a museum, welcoming about 60,000 visitors annually.",
+      "elapsed_s": 1.807,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 157,
+          "prompt_ms": 262.476849,
+          "prompt_per_token_ms": 1.6718270636942676,
+          "prompt_per_second": 598.1479913300849,
+          "predicted_n": 151,
+          "predicted_ms": 1523.4905199999998,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 10.156603466666665,
+          "predicted_per_second": 98.45811183649506,
+          "ttft_ms": 283.457322,
+          "total_ms": 1806.9478419999998,
+          "draft_n": 160,
+          "draft_n_accepted": 99
+        }
+      ]
+    },
+    {
+      "id": "uncertain_population",
+      "category": "hallucination_resistance",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "exact_UNKNOWN",
+          "passed": true,
+          "points": 10
+        }
+      ],
+      "text": "UNKNOWN",
+      "elapsed_s": 0.396,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 62,
+          "prompt_ms": 214.143902,
+          "prompt_per_token_ms": 3.4539339032258063,
+          "prompt_per_second": 289.5249382352246,
+          "predicted_n": 21,
+          "predicted_ms": 180.099844,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 9.0049922,
+          "predicted_per_second": 111.04951318003363,
+          "ttft_ms": 215.240779,
+          "total_ms": 395.340623,
+          "draft_n": 19,
+          "draft_n_accepted": 13
+        }
+      ]
+    },
+    {
+      "id": "persona_guide",
+      "category": "multi_turn_persona",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "turn1_len_reason",
+          "passed": true,
+          "points": 3
+        },
+        {
+          "name": "turn1_in_character",
+          "passed": true,
+          "points": 0
+        },
+        {
+          "name": "turn2_json_ada",
+          "passed": true,
+          "points": 4
+        },
+        {
+          "name": "turn3_name_ada",
+          "passed": true,
+          "points": 3
+        }
+      ],
+      "text": "The Western Roman Empire declined because of repeated invasions, civil wars, heavy taxation, economic instability, and weak central authority. As the army and government lost control, local powers grew stronger, and the empire fragmented. In 476, the last emperor was deposed. | {\"role\":\"Ada\",\"topic\":\"Roman decline\"} | I\u2019m Ada, and a visitor might ask, \u201cWhat was daily life like in ancient Rome?\u201d",
+      "elapsed_s": 4.616,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 54,
+          "prompt_ms": 183.837361,
+          "prompt_per_token_ms": 3.4043955740740737,
+          "prompt_per_second": 293.73789803259854,
+          "predicted_n": 264,
+          "predicted_ms": 2763.1672829999998,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 10.506339479087451,
+          "predicted_per_second": 95.18062898980844,
+          "ttft_ms": 203.78026599999998,
+          "total_ms": 2966.947549,
+          "draft_n": 297,
+          "draft_n_accepted": 162
+        },
+        {
+          "cache_n": 0,
+          "prompt_n": 142,
+          "prompt_ms": 234.203354,
+          "prompt_per_token_ms": 1.649319394366197,
+          "prompt_per_second": 606.3107021089032,
+          "predicted_n": 39,
+          "predicted_ms": 394.98308599999996,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 10.394291736842105,
+          "predicted_per_second": 96.2066512387318,
+          "ttft_ms": 234.74748,
+          "total_ms": 629.730566,
+          "draft_n": 41,
+          "draft_n_accepted": 24
+        },
+        {
+          "cache_n": 0,
+          "prompt_n": 175,
+          "prompt_ms": 246.87652,
+          "prompt_per_token_ms": 1.4107229714285714,
+          "prompt_per_second": 708.8563950917649,
+          "predicted_n": 77,
+          "predicted_ms": 770.5410029999999,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 10.138697407894735,
+          "predicted_per_second": 98.63199973019476,
+          "ttft_ms": 248.073995,
+          "total_ms": 1018.6149979999999,
+          "draft_n": 99,
+          "draft_n_accepted": 43
+        }
+      ]
+    }
+  ]
+}

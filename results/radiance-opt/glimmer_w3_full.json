@@ -1,0 +1,73 @@
+{
+  "mall": 1,
+  "ghq": 1,
+  "prefill_120k": {
+    "wall_s": 60.944,
+    "prompt_tokens": 120160,
+    "completion_tokens": 16,
+    "timings": {
+      "cache_n": 0,
+      "prompt_n": 120160,
+      "prompt_ms": 60856.88175,
+      "prompt_per_token_ms": 0.5064653940579228,
+      "prompt_per_second": 1974.4685653401884,
+      "predicted_n": 16,
+      "predicted_ms": 74.790932,
+      "preempted_ms": 0.0,
+      "predicted_per_token_ms": 4.986062133333333,
+      "predicted_per_second": 200.5590731239985,
+      "ttft_ms": 60864.91916,
+      "total_ms": 60939.710091999994,
+      "draft_n": 30,
+      "draft_n_accepted": 13
+    },
+    "has_content": 0,
+    "has_reasoning": 48
+  },
+  "decode_cpp": {
+    "wall_s": 2.256,
+    "prompt_tokens": 178,
+    "completion_tokens": 512,
+    "timings": {
+      "cache_n": 0,
+      "prompt_n": 178,
+      "prompt_ms": 142.335689,
+      "prompt_per_token_ms": 0.799638702247191,
+      "prompt_per_second": 1250.5647828072129,
+      "predicted_n": 512,
+      "predicted_ms": 2112.9848309999998,
+      "preempted_ms": 0.0,
+      "predicted_per_token_ms": 4.134999669275929,
+      "predicted_per_second": 241.83798790366237,
+      "ttft_ms": 142.94715,
+      "total_ms": 2255.9319809999997,
+      "draft_n": 1095,
+      "draft_n_accepted": 442
+    },
+    "has_content": 1964,
+    "has_reasoning": 135
+  },
+  "decode_py": {
+    "wall_s": 3.186,
+    "prompt_tokens": 180,
+    "completion_tokens": 512,
+    "timings": {
+      "cache_n": 0,
+      "prompt_n": 180,
+      "prompt_ms": 144.355429,
+      "prompt_per_token_ms": 0.8019746055555554,
+      "prompt_per_second": 1246.9222754344764,
+      "predicted_n": 512,
+      "predicted_ms": 3038.075367,
+      "preempted_ms": 0.0,
+      "predicted_per_token_ms": 5.945352968688845,
+      "predicted_per_second": 168.19859228989299,
+      "ttft_ms": 147.77338799999998,
+      "total_ms": 3185.848755,
+      "draft_n": 1575,
+      "draft_n_accepted": 418
+    },
+    "has_content": 2264,
+    "has_reasoning": 143
+  }
+}

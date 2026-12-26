@@ -1,0 +1,24 @@
+{
+  "mall": 0,
+  "prefill_120k": {
+    "wall_s": 56.656,
+    "prompt_tokens": 120160,
+    "completion_tokens": 16,
+    "timings": {
+      "cache_n": 0,
+      "prompt_n": 120160,
+      "prompt_ms": 56535.841329999996,
+      "prompt_per_token_ms": 0.4705046715213049,
+      "prompt_per_second": 2125.377409679383,
+      "predicted_n": 16,
+      "predicted_ms": 107.813431,
+      "preempted_ms": 0.0,
+      "predicted_per_token_ms": 7.187562066666667,
+      "predicted_per_second": 139.12923335126956,
+      "ttft_ms": 56544.114539999995,
+      "total_ms": 56651.927971,
+      "draft_n": 45,
+      "draft_n_accepted": 13
+    }
+  }
+}

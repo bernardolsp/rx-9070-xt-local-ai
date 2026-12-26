@@ -1,0 +1,51 @@
+{
+  "xp": 1,
+  "short": {
+    "wall_s": 6.851,
+    "sha256": "e94070dc9b5bc902",
+    "prompt_tokens": 40,
+    "completion_tokens": 384,
+    "timings": {
+      "cache_n": 0,
+      "prompt_n": 40,
+      "prompt_ms": 277.040927,
+      "prompt_per_token_ms": 6.926023175,
+      "prompt_per_second": 144.38299941149128,
+      "predicted_n": 384,
+      "predicted_ms": 6573.022223,
+      "preempted_ms": 0.0,
+      "predicted_per_token_ms": 17.16193791906005,
+      "predicted_per_second": 58.26847787914439,
+      "ttft_ms": 277.836071,
+      "total_ms": 6850.858294,
+      "draft_n": 481,
+      "draft_n_accepted": 222
+    }
+  },
+  "ctx_216k": {
+    "wall_s": 49.085,
+    "sha256": "e477f4b34f8cab92",
+    "prompt_tokens": 210034,
+    "completion_tokens": 256,
+    "timings": {
+      "cache_n": 0,
+      "prompt_n": 210034,
+      "prompt_ms": 42739.831005,
+      "prompt_per_token_ms": 0.20349005877619813,
+      "prompt_per_second": 4914.244980880452,
+      "predicted_n": 256,
+      "predicted_ms": 6298.222677,
+      "preempted_ms": 0.0,
+      "predicted_per_token_ms": 24.69891245882353,
+      "predicted_per_second": 40.48761262938751,
+      "ttft_ms": 42781.443231,
+      "total_ms": 49079.665907999995,
+      "draft_n": 351,
+      "draft_n_accepted": 133
+    }
+  },
+  "disk_vision_png": {
+    "wall_s": 2.785,
+    "answer": "Red"
+  }
+}

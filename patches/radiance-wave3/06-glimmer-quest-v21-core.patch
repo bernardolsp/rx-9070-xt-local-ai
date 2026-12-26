@@ -1,0 +1,888 @@
+diff --git a/arch/museglimmer/rad_block_museglimmer_vision.h b/arch/museglimmer/rad_block_museglimmer_vision.h
+index 39f780f1..af0728cb 100644
+--- a/arch/museglimmer/rad_block_museglimmer_vision.h
++++ b/arch/museglimmer/rad_block_museglimmer_vision.h
+@@ -515,9 +515,13 @@ inline int MuseTower::declare(RadBuilder* b, const RadModelMeta* m, const RadBui
+     b_ff  = decl_b(b, nm.f("v.ff"),  RAD_BF16, { P, ff });
+     b_idx = decl_b(b, nm.f("v.idx"), RAD_I32,  { P });
+     b_inv = decl_b(b, nm.f("v.inv"), RAD_I32,  { P });
+-    b_pos = decl_b(b, nm.f("v.pos"), RAD_I32,  { 2, P });
++    /* The position and video-coordinate planes have a fixed row count and a column count that
++     * scales with the step: keep their declared width at the real pass's maximum so a sizing
++     * declare changes only extent 0 (the arena level rule). */
++    b_pos = decl_b(b, nm.f("v.pos"), RAD_I32,  { 2, ctx->max_enc_patches });
+     b_cuw = decl_b(b, nm.f("v.cuw"), RAD_I32,  { P + 1 });
+-    b_vcrd = video_pool > 1 ? decl_b(b, nm.f("v.vcrd"), RAD_I32, { 4, R }) : 0;
++    b_vcrd = video_pool > 1 ? decl_b(b, nm.f("v.vcrd"), RAD_I32,
++                                     { 4, ctx->max_enc_patches / mm }) : 0;
+     b_mh  = decl_b(b, nm.f("v.mh"),  RAD_BF16, { R, mm * width });
+     b_m1  = decl_b(b, nm.f("v.m1"),  RAD_BF16, { R, proj_ff });
+     b_m2  = decl_b(b, nm.f("v.m2"),  RAD_BF16, { R, proj_ff });
+diff --git a/libr4d/r4d_glimmer_quest.h b/libr4d/r4d_glimmer_quest.h
+new file mode 100644
+index 00000000..bb55c75d
+--- /dev/null
++++ b/libr4d/r4d_glimmer_quest.h
+@@ -0,0 +1,862 @@
++// r4d_glimmer_quest.h -- Quest-style page-level top-K sparse global attention for Muse Glimmer 1.5's
++// thirteen NoPE full-attention layers (head_dim 128, gqa 16, page 16, i4r / i6r rotated caches).
++//
++// One Quest page is 64 tokens at up to 512K context (four 16-token KV blocks) or 128 tokens
++// above it (kPageTilesMax). For every (sequence slot, KV head,
++// page) the state keeps the model-basis (unrotated) key bounds k_min[d] <= k[d] <= k_max[d] over
++// the page, quantised per dimension as signed int8 against one f16 scale per page (128 B min,
++// 128 B max, f16 scale, padded to 272 B). Each token's stored i4r/i6r key is dequantised and
++// un-rotated with r4d_i4r::unrot_wave<128> when its cache is rotated, so the bounds are signed and
++// anisotropic in the model's own basis. A page's metadata is tagged by a 64-bit hash of its eight
++// physical block-table entries: a decode step reads the tag first and skips the eight KV blocks
++// when it matches, so a cold prefill pays the bound build once, a +8K prefix reuse keeps the
++// cached bounds for pages mapped to the same physical blocks and rebuilds the rest, and every
++// later decode step reads no KV to score pages.
++//
++// A decode or tree verify step reads its unrotated bf16 queries directly, normalises each query
++// head by its L2 norm (so a high-norm sink head cannot drown a retrieval head), bounds every
++// interior page with sum_d max(q_hat*min, q_hat*max), keeps the top topk/128 pages over the union
++// of all query rows and normalised GQA heads, and emits the sorted logical tile list
++//   sink tiles, selected interior pages (eight tiles each, ascending), recent tail tiles.
++// The split-KV decode kernel with SPARSE=1 walks that list (splits and the merge segment count come
++// from the list length when live) and keeps the exact causal / tree ancestry masking on each
++// tile's logical position, for q_len 1..16.
++//
++// Controlled by the environment:
++//   RADIANCE_GLIMMER_QUEST_TOPK    default 49152 tokens, 0 disables (exact dense control)
++//   RADIANCE_GLIMMER_QUEST_SINK    default 512 tokens (rounded up to whole pages)
++//   RADIANCE_GLIMMER_QUEST_RECENT  default 4096 tokens
++//   RADIANCE_GLIMMER_QUEST_FORCE   1 disables the short-context bypass (tests only)
++// When the pass's context ceiling (max_blocks * block_size, clamped to max_ctx) is <= sink + topk +
++// recent (53,760 tokens by default), the launcher returns before touching this file and runs the
++// untouched dense decode / tree-decode path: zero overhead and bit-identical.
++//
++// Chained launches (GLIMMER_RAD_CHAIN=1): every kernel this header emits has an r4dchain* twin
++// bracketed by r4d_chain_wait / r4d_chain_done, and the kernels read the live context length,
++// block tables and selection count from device memory, so recorded AQL tapes replay correctly as
++// sequences grow. All state buffers are persistent and their addresses are fixed for a state's
++// lifetime, so a tape's recorded pointers stay valid.
++#ifndef R4D_GLIMMER_QUEST_H
++#define R4D_GLIMMER_QUEST_H
++
++#include <hip/hip_runtime.h>
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++#include <vector>
++
++#include "r4d.h"
++#include "r4d_common.h"
++#include "r4d_chain.h"
++#include "r4d_emit.h"
++#include "r4d_dt16.h"
++#include "r4d_kv_i4r.h"
++
++namespace r4d_quest {
++
++constexpr int kTile        = 16;
++constexpr int kPageTilesMax = 8;      // 128 tokens a page above 512K context (64 tokens below)
++constexpr int kBoundStride = 272;     // 128 int8 min + 128 int8 max + f16 scale + 14 B pad (16-byte aligned)
++constexpr int kPreWarps    = 4;
++constexpr int kScorePblk   = 128;     // pages a score workgroup bounds
++constexpr int kSelThreads  = 512;
++constexpr int kSelNoPage   = -1;
++
++/* The launch-time parameters a kernel needs beyond R4DArgs. */
++struct R4DQuestCfg {
++    int topk;
++    int sink;
++    int recent;
++    int threshold;      // 0 when forced: no short-context bypass
++    int page_tiles;     // KV tiles a page: 4 (64 tokens) <=512K, 8 (128 tokens) above
++    int max_pages;      // state capacity, pages a (seq, kv_head)
++    int max_tiles;      // state capacity, selected tiles a (seq, kv_head)
++    int num_seqs;
++    int kv_heads;
++    uint64_t salt;
++};
++
++/* Persistent device buffers of one (kv cache pointer, geometry) state. */
++struct R4DQuestBuf {
++    uint8_t*  bounds;   // [num_seqs][kv_heads][max_pages][kBoundStride]
++    uint64_t* tags;     // [num_seqs][kv_heads][max_pages]
++    float*    scores;   // [num_seqs][kv_heads][max_pages]
++    int*      sel;      // [num_seqs][kv_heads][max_tiles]
++    int*      nsel;     // [num_seqs][kv_heads]
++    int*      last_ctx; // [num_seqs]
++};
++
++// ------------------------------------------------------------------ device helpers
++
++__device__ __forceinline__ float q_f16_to_f32(uint16_t h) {
++    union { uint16_t u; _Float16 f; } v;
++    v.u = h;
++    return (float)v.f;
++}
++
++// Round a positive value up to the next f16 (ties keep the f16 itself). The ceiling is what makes
++// the encoded page bound a true mathematical upper bound: scale >= max |bound|.
++__device__ __forceinline__ uint16_t q_f16_ceil(float x) {
++    if (!(x > 0.0f)) return 0;
++    if (x > 65504.0f) x = 65504.0f;
++    _Float16 h = (_Float16)x;
++    uint16_t u = __builtin_bit_cast(uint16_t, h);
++    if ((float)h < x) ++u;
++    if ((u & 0x7c00u) == 0x7c00u) u = 0x7bffu;   // saturate, never inf
++    return u;
++}
++
++// The logical range decomposition shared by the refresh, score and select kernels.
++struct R4DQuestRange {
++    int total_tiles;    // ceil(ctx / 16)
++    int full_pages;     // floor(ctx / page_tokens)
++    int sink_tiles;     // [0, sink_tiles) always visible
++    int recent_start;   // recent tiles [recent_start, total_tiles)
++    int start_page;     // first candidate interior page
++    int end_page;       // one past the last candidate interior page
++    int n_int;          // end_page - start_page
++};
++
++__device__ __forceinline__ R4DQuestRange q_range(int ctx, const R4DQuestCfg& c) {
++    R4DQuestRange r;
++    const int page_tiles = c.page_tiles;
++    const int page_tok = page_tiles * kTile;
++    r.total_tiles = (ctx + kTile - 1) / kTile;
++    r.full_pages  = ctx / page_tok;
++    const int sink_tok = c.sink > 0 ? c.sink : 0;
++    const int recent_tok = c.recent > 0 ? c.recent : 0;
++    int st = ((sink_tok + page_tok - 1) / page_tok) * page_tiles;
++    if (st > r.total_tiles) st = r.total_tiles;
++    const int partial_tile0 = r.full_pages * page_tiles;
++    int rs = (ctx - recent_tok) / kTile;
++    if (rs < 0) rs = 0;
++    if (rs > partial_tile0) rs = partial_tile0;
++    rs &= ~(page_tiles - 1);                     // align down to a page boundary
++    if (rs < st) rs = st;
++    if (rs > r.total_tiles) rs = r.total_tiles;
++    r.sink_tiles  = st;
++    r.recent_start = rs;
++    r.start_page  = st / page_tiles;
++    r.end_page    = rs / page_tiles;
++    if (r.end_page > r.full_pages) r.end_page = r.full_pages;
++    if (r.end_page < r.start_page) r.end_page = r.start_page;
++    r.n_int = r.end_page - r.start_page;
++    return r;
++}
++
++// The 64-bit page tag: the page's physical block ids plus the state salt and page identity. A zero
++// tag can never occur, so a freshly zeroed tag buffer always misses.
++__device__ __forceinline__ uint64_t q_tag(const int* brow, int page, int seq, int kvh,
++                                          uint64_t salt, int page_tiles) {
++    uint64_t h = salt ^ 0x9e3779b97f4a7c15ULL;
++    for (int i = 0; i < page_tiles; ++i) {
++        h ^= (uint64_t)(uint32_t)brow[i] + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
++        h *= 0xbf58476d1ce4e5b9ULL;
++    }
++    h ^= ((uint64_t)(uint32_t)page << 32) ^ (uint64_t)(uint32_t)(seq * 16 + kvh);
++    h *= 0x94d049bb133111ebULL;
++    h ^= h >> 29;
++    return h ? h : 1ULL;
++}
++
++// Order-preserving f32 -> u32 map (ascending unsigned matches ascending float).
++__device__ __forceinline__ uint32_t q_order_key(float s) {
++    uint32_t u = __builtin_bit_cast(uint32_t, s);
++    if ((u & 0x7fffffffu) == 0u) u = 0u;         // collapse -0 to +0
++    return u ^ (((uint32_t)(-(int32_t)(u >> 31))) | 0x80000000u);
++}
++
++// ------------------------------------------------------------------ page refresh
++
++// One workgroup of kPreWarps warps owns up to kPreWarps pages, one a warp. Each page rebuilds
++// its unrotated model-basis signed int8 [k_min, k_max] bounds when the tag misses.
++template <int BITS>
++__device__ __forceinline__ void quest_prep_body(const R4DArgs& a, const R4DQuestCfg& c,
++                                                const R4DQuestBuf& b) {
++    constexpr int ROWB      = BITS == 6 ? 196 : 132;
++    constexpr int KSOFF     = BITS == 6 ? 192 : 128;
++    constexpr int KHOFF     = 128;
++    const int tid  = threadIdx.x;
++    const int warp = tid >> 5;
++    const int lane = tid & 31;
++    const int seq  = blockIdx.z;
++    const int kvh  = blockIdx.y;
++    const int ctx  = a.seqused_k[seq];
++    if (ctx <= 0 || ctx <= c.threshold) return;
++
++    const int page_tok = c.page_tiles * kTile;
++    const int page = (int)blockIdx.x * kPreWarps + warp;
++    if (page >= c.max_pages) return;
++    if (page >= ctx / page_tok) return;
++
++    const int* brow = a.block_table + (size_t)seq * a.max_blocks
++                    + (size_t)page * c.page_tiles;
++    const uint64_t tag = q_tag(brow, page, seq, kvh, c.salt, c.page_tiles);
++    const size_t ti = ((size_t)seq * c.kv_heads + kvh) * (size_t)c.max_pages + (size_t)page;
++    uint8_t* dst = b.bounds + ti * kBoundStride;
++
++    bool force = false;
++    const int last = b.last_ctx[seq];
++    /* A continuous sequence advances (or cuts draft lookahead) by at most q_len <= 16 a
++     * step; a jump past this window means the slot was recycled for another sequence. */
++    if (last > 0 && (ctx + 64 < last || ctx > last + 64)) force = true;
++
++    if (force || b.tags[ti] != tag) {
++        /* Model-basis wave map: lane l owns dims 4l..4l+3. Both lanes of a pair load the same
++         * 8-dim code group (dims 8*(l>>1)..+7) and select their four of the eight levels. */
++        const int pair    = lane >> 1;
++        const int low_off = 4 * pair;
++        const int hi_off  = KHOFF + 4 * (pair >> 1);
++        const int half    = pair & 1;
++        const bool hi4    = (lane & 1) != 0;
++        float mn[4], mx[4];
++#pragma unroll
++        for (int e = 0; e < 4; ++e) { mn[e] = 3.0e38f; mx[e] = -3.0e38f; }
++
++#pragma unroll 1
++        for (int bi = 0; bi < c.page_tiles; ++bi) {
++            const int blk = brow[bi];
++            const uint8_t* bp = (const uint8_t*)a.kv + (size_t)blk * a.kv_block_stride
++                              + (size_t)kvh * a.kv_head_stride;
++#pragma unroll
++            for (int j = 0; j < 8; ++j) {
++#pragma unroll
++                for (int t = 0; t < 2; ++t) {
++                    const int slot = 2 * j + t;
++                    const uint8_t* row = bp + (size_t)slot * ROWB;
++                    const uint32_t lo = *(const uint32_t*)(row + low_off);
++                    const uint32_t hb = BITS == 6 ? *(const uint32_t*)(row + hi_off) : 0u;
++                    const uint16_t sb = *(const uint16_t*)(row + KSOFF);
++                    const uint32_t s2 = (uint32_t)sb | ((uint32_t)sb << 16);
++                    uint32_t w4[4];
++                    rq_x8_to_f16x4w_mr<BITS>(lo, hb, half, s2, w4);
++                    const uint32_t p0 = hi4 ? w4[2] : w4[0];
++                    const uint32_t p1 = hi4 ? w4[3] : w4[1];
++                    float v[4] = {
++                        q_f16_to_f32((uint16_t)(p0 & 0xffffu)),
++                        q_f16_to_f32((uint16_t)(p0 >> 16)),
++                        q_f16_to_f32((uint16_t)(p1 & 0xffffu)),
++                        q_f16_to_f32((uint16_t)(p1 >> 16)),
++                    };
++#pragma unroll
++                    for (int e = 0; e < 4; ++e) {
++                        mn[e] = fminf(mn[e], v[e]);
++                        mx[e] = fmaxf(mx[e], v[e]);
++                    }
++                }
++            }
++        }
++        float am = 0.0f;
++#pragma unroll
++        for (int e = 0; e < 4; ++e) am = fmaxf(am, fmaxf(fabsf(mn[e]), fabsf(mx[e])));
++#pragma unroll
++        for (int off = 16; off >= 1; off >>= 1) am = fmaxf(am, __shfl_xor(am, off));
++        const uint16_t sh = q_f16_ceil(am * (1.0f + 1e-3f));
++        const float sc = q_f16_to_f32(sh);
++        const float step = sc * (1.0f / 127.0f);
++        const float inv = step > 0.0f ? 1.0f / step : 0.0f;
++        uint32_t wmn = 0, wmx = 0;
++#pragma unroll
++        for (int e = 0; e < 4; ++e) {
++            int cmin = 0, cmax = 0;
++            if (step > 0.0f) {
++                float fl = floorf(mn[e] * inv);
++                if (fl < -127.0f) fl = -127.0f; else if (fl > 127.0f) fl = 127.0f;
++                cmin = (int)fl;
++                if ((float)cmin * step > mn[e] && cmin > -127) --cmin;
++                float ce = ceilf(mx[e] * inv);
++                if (ce < -127.0f) ce = -127.0f; else if (ce > 127.0f) ce = 127.0f;
++                cmax = (int)ce;
++                if ((float)cmax * step < mx[e] && cmax < 127) ++cmax;
++                if (cmin < -127) cmin = -127; else if (cmin > 127) cmin = 127;
++                if (cmax < -127) cmax = -127; else if (cmax > 127) cmax = 127;
++            }
++            wmn |= ((uint32_t)(uint8_t)(int8_t)cmin) << (8 * e);
++            wmx |= ((uint32_t)(uint8_t)(int8_t)cmax) << (8 * e);
++        }
++        *(uint32_t*)(dst + 4 * lane) = wmn;
++        *(uint32_t*)(dst + 128 + 4 * lane) = wmx;
++        if (lane == 0) *(uint16_t*)(dst + 256) = sh;
++        __threadfence();
++        __syncwarp();
++        if (lane == 0) b.tags[ti] = tag;
++    }
++}
++
++template <int BITS>
++__global__ __launch_bounds__(kPreWarps * 32)
++void r4d_quest_prep_kernel(const R4DArgs a, const R4DQuestCfg c, const R4DQuestBuf b) {
++    quest_prep_body<BITS>(a, c, b);
++}
++template <int BITS>
++__global__ __launch_bounds__(kPreWarps * 32)
++void r4dchain_quest_prep(const R4DArgs a, const R4DQuestCfg c, const R4DQuestBuf b) {
++    r4d_chain_wait();
++    quest_prep_body<BITS>(a, c, b);
++    r4d_chain_done();
++}
++
++// ------------------------------------------------------------------ page scoring
++
++// Each warp processes eight rows at a time: four lanes a row, each lane thirty-two dimensions of
++// the unrotated bf16 query. The row's 128-dim L2 norm is folded into its values before scoring;
++// a workgroup holds kScorePblk pages' signed bounds in LDS and updates one max score per page over
++// its assigned query rows, then reduces across warps into the per-(seq, kv_head) score table.
++template <int NWARPS>
++__device__ __forceinline__ void quest_score_body(const R4DArgs& a, const R4DQuestCfg& c,
++                                                 const R4DQuestBuf& b) {
++    __shared__ __align__(16) uint8_t sB[kScorePblk * kBoundStride];
++    __shared__ float sBest[NWARPS][kScorePblk];
++    const int tid  = threadIdx.x;
++    const int lane = tid & 31;
++    const int warp = tid >> 5;
++    const int seq  = blockIdx.z;
++    const int kvh  = blockIdx.y;
++    const int ctx  = a.seqused_k[seq];
++    if (ctx <= c.threshold) return;
++    const R4DQuestRange rg = q_range(ctx, c);
++    const int p0 = rg.start_page + blockIdx.x * kScorePblk;
++    const int p1 = min(rg.end_page, p0 + kScorePblk);
++    if (p0 >= p1) return;
++    const int np = p1 - p0;
++
++    constexpr int NTHR = NWARPS * 32;
++    for (int i = tid; i < NWARPS * kScorePblk; i += NTHR) (&sBest[0][0])[i] = -3.0e38f;
++    __syncthreads();
++    const uint8_t* src = b.bounds
++                       + (((size_t)seq * c.kv_heads + kvh) * c.max_pages + p0) * kBoundStride;
++    const int nbytes = np * kBoundStride;
++    for (int i = tid * 16; i < nbytes; i += NTHR * 16)
++        *(uint4*)(sB + i) = *(const uint4*)(src + i);
++    __syncthreads();
++
++    const int qoff = r4d_q_off(a.cu_q, seq, a.q_len);
++    const int qlen = r4d_q_len(a.cu_q, seq, a.q_len);
++    const int rows = qlen * 16;
++    const int max_qrows = a.cu_q ? a.total_q : a.num_seqs * a.q_len;
++    const float kd = a.k_descale ? a.k_descale[(size_t)seq * a.kv_heads + kvh] : 1.0f;
++    const bool rot = (a.i4r_rot & 1) != 0;
++    const uint32_t sgn = r4d_i4r::sign_bits(lane * 4, 4);
++    const float inv_sqrt128 = 0.08838834764831845f;
++    for (int r = warp; r < rows; r += NWARPS) {
++        const int qr = r >> 4;
++        const int hi = r & 15;
++        int tok = qoff + qr;
++        if (tok < 0 || tok >= max_qrows) tok = 0;
++        const uint16_t* qrow = (const uint16_t*)a.q
++                             + ((size_t)tok * a.q_heads + (size_t)kvh * 16 + hi) * 128
++                             + lane * 4;
++        const uint2 u = *(const uint2*)qrow;
++        float qv[4] = {
++            __builtin_bit_cast(float, u.x << 16),
++            __builtin_bit_cast(float, u.x & 0xffff0000u),
++            __builtin_bit_cast(float, u.y << 16),
++            __builtin_bit_cast(float, u.y & 0xffff0000u),
++        };
++        if (rot) {
++            r4d_i4r::flip<4>(qv, sgn);
++            r4d_fwht_wave<128>(qv, lane);
++#pragma unroll
++            for (int j = 0; j < 4; ++j) qv[j] *= inv_sqrt128;
++        }
++        for (int ip = 0; ip < np; ++ip) {
++            const uint8_t* bp = sB + ip * kBoundStride;
++            const uint32_t wmn = *(const uint32_t*)(bp + 4 * lane);
++            const uint32_t wmx = *(const uint32_t*)(bp + 128 + 4 * lane);
++            float acc = 0.0f;
++#pragma unroll
++            for (int j = 0; j < 4; ++j) {
++                const int bmin = (int)(int8_t)((wmn >> (8 * j)) & 0xffu);
++                const int bmax = (int)(int8_t)((wmx >> (8 * j)) & 0xffu);
++                const float q = qv[j];
++                acc = fmaf(q, (float)(q >= 0.0f ? bmax : bmin), acc);
++            }
++#pragma unroll
++            for (int off = 16; off >= 1; off >>= 1) acc += __shfl_xor(acc, off);
++            if (lane == 0) {
++                const uint16_t sh = *(const uint16_t*)(bp + 256);
++                const float score = acc * (q_f16_to_f32(sh) * (1.0f / 127.0f)) * kd;
++                sBest[warp][ip] = fmaxf(sBest[warp][ip], score);
++            }
++        }
++    }
++    __syncthreads();
++    for (int i = tid; i < np; i += NTHR) {
++        float mx = sBest[0][i];
++#pragma unroll
++        for (int w = 1; w < NWARPS; ++w) mx = fmaxf(mx, sBest[w][i]);
++        b.scores[((size_t)seq * c.kv_heads + kvh) * c.max_pages + (p0 + i)] = mx;
++    }
++}
++
++template <int NWARPS>
++__global__ __launch_bounds__(NWARPS * 32)
++void r4d_quest_score_kernel(const R4DArgs a, const R4DQuestCfg c, const R4DQuestBuf b) {
++    quest_score_body<NWARPS>(a, c, b);
++}
++template <int NWARPS>
++__global__ __launch_bounds__(NWARPS * 32)
++void r4dchain_quest_score(const R4DArgs a, const R4DQuestCfg c, const R4DQuestBuf b) {
++    r4d_chain_wait();
++    quest_score_body<NWARPS>(a, c, b);
++    r4d_chain_done();
++}
++
++// ------------------------------------------------------------------ top-K page selection + tiles
++
++// One workgroup per (sequence, KV head). Radix-selects the K-th largest page score of that head in
++// four 8-bit passes over the per-page order keys, then emits its sorted tile list in one parallel
++// scan: sink tiles, each selected page's page_tiles tiles in ascending page order, recent tiles.
++__device__ __forceinline__ void quest_select_body(const R4DArgs& a, const R4DQuestCfg& c,
++                                                  const R4DQuestBuf& b) {
++    __shared__ int s_hist[256];
++    __shared__ int s_cnt[kSelThreads];
++    __shared__ int s_eq[kSelThreads];
++    __shared__ int s_off[kSelThreads];
++    __shared__ int s_bin, s_rem, s_total;
++    const int seq  = blockIdx.x;
++    const int kvh  = blockIdx.y;
++    const int tid  = threadIdx.x;
++    const int ctx  = a.seqused_k[seq];
++    const size_t si = (size_t)seq * c.kv_heads + kvh;
++    int* sel = b.sel + si * c.max_tiles;
++    if (ctx <= 0 || ctx <= c.threshold) {
++        if (tid == 0) { b.nsel[si] = 0; if (kvh == 0) b.last_ctx[seq] = ctx; }
++        return;
++    }
++    const R4DQuestRange rg = q_range(ctx, c);
++    const int page_tiles = c.page_tiles;
++    const int k_pages = c.topk / (page_tiles * kTile);
++    if (rg.n_int <= 0 || k_pages <= 0) {
++        if (tid == 0) { b.nsel[si] = 0; if (kvh == 0) b.last_ctx[seq] = ctx; }
++        return;
++    }
++    const int n_int = rg.n_int;
++    const bool all = k_pages >= n_int;
++
++    auto page_key = [&](int page) -> uint32_t {
++        const float s = b.scores[si * c.max_pages + page];
++        return q_order_key(s);
++    };
++
++    uint32_t thresh = 0;
++    if (!all) {
++        uint32_t prefix = 0, mask = 0;
++        int rem = k_pages;
++        for (int shift = 24; shift >= 0; shift -= 8) {
++            for (int i = tid; i < 256; i += kSelThreads) s_hist[i] = 0;
++            __syncthreads();
++            for (int page = rg.start_page + tid; page < rg.end_page; page += kSelThreads) {
++                const uint32_t k = page_key(page);
++                if ((k & mask) == prefix) {
++                    const int bin = (int)((k >> shift) & 255u);
++                    atomicAdd(&s_hist[bin], 1);
++                }
++            }
++            __syncthreads();
++            if (tid == 0) {
++                int acc = 0, chosen = 0, nrem = rem;
++                for (int bin = 255; bin >= 0; --bin) {
++                    const int cnt = s_hist[bin];
++                    if (acc + cnt >= rem) { chosen = bin; nrem = rem - acc; break; }
++                    acc += cnt;
++                }
++                s_bin = chosen;
++                s_rem = nrem;
++            }
++            __syncthreads();
++            const int bin = s_bin;
++            rem = s_rem;
++            prefix |= (uint32_t)bin << shift;
++            mask |= 0xFFu << shift;
++            __syncthreads();
++        }
++        thresh = prefix;
++    }
++
++    const int chunk = (n_int + kSelThreads - 1) / kSelThreads;
++    const int c0 = rg.start_page + tid * chunk;
++    const int c1 = min(rg.end_page, c0 + chunk);
++    int my_gt = 0, my_eq = 0;
++    if (c0 < c1) {
++        for (int page = c0; page < c1; ++page) {
++            if (all) { ++my_gt; continue; }
++            const uint32_t k = page_key(page);
++            if (k > thresh) ++my_gt;
++            else if (k == thresh) ++my_eq;
++        }
++    }
++    s_cnt[tid] = my_gt;
++    s_eq[tid] = my_eq;
++    __syncthreads();
++    if (tid == 0) {
++        int gt_tot = 0;
++        for (int i = 0; i < kSelThreads; ++i) gt_tot += s_cnt[i];
++        int eq_rem = all ? 0 : max(0, k_pages - gt_tot);
++        int acc = 0;
++        for (int i = 0; i < kSelThreads; ++i) {
++            const int take_eq = min(s_eq[i], eq_rem);
++            s_eq[i] = take_eq;
++            eq_rem -= take_eq;
++            s_off[i] = acc;
++            acc += s_cnt[i] + take_eq;
++        }
++        s_total = acc;
++    }
++    __syncthreads();
++    const int n_sel = s_total;
++
++    // Sink tiles (already sorted in front).
++    for (int t = tid; t < rg.sink_tiles; t += kSelThreads) sel[t] = t;
++    // Selected interior pages, in ascending page order (strict > plus capped == ties).
++    if (c0 < c1) {
++        int rank = s_off[tid];
++        int eq_left = s_eq[tid];
++        for (int page = c0; page < c1; ++page) {
++            bool take = all;
++            if (!take) {
++                const uint32_t k = page_key(page);
++                if (k > thresh) take = true;
++                else if (k == thresh && eq_left > 0) { take = true; --eq_left; }
++            }
++            if (!take) continue;
++            const int base = rg.sink_tiles + page_tiles * rank;
++            for (int u = 0; u < page_tiles; ++u) sel[base + u] = page * page_tiles + u;
++            ++rank;
++        }
++    }
++    // Recent tail tiles.
++    const int recent_n = rg.total_tiles - rg.recent_start;
++    const int rec_base = rg.sink_tiles + page_tiles * n_sel;
++    for (int t = tid; t < recent_n; t += kSelThreads)
++        sel[rec_base + t] = rg.recent_start + t;
++    if (tid == 0) {
++        b.nsel[si] = rec_base + recent_n;
++        if (kvh == 0) b.last_ctx[seq] = ctx;
++    }
++}
++
++__global__ __launch_bounds__(kSelThreads)
++void r4d_quest_select_kernel(const R4DArgs a, const R4DQuestCfg c, const R4DQuestBuf b) {
++    quest_select_body(a, c, b);
++}
++__global__ __launch_bounds__(kSelThreads)
++void r4dchain_quest_select(const R4DArgs a, const R4DQuestCfg c, const R4DQuestBuf b) {
++    r4d_chain_wait();
++    quest_select_body(a, c, b);
++    r4d_chain_done();
++}
++
++// ------------------------------------------------------------------ host state + launcher
++
++struct R4DQuestState {
++    const void* kv;
++    int dev, bits, head_dim, kv_heads, block_size;
++    long block_stride, head_stride;
++    int page_tiles, max_pages, max_seqs, max_tiles;
++    size_t bounds_bytes, tags_bytes, scores_bytes, sel_bytes, nsel_bytes, last_bytes;
++    uint64_t salt;
++    uint64_t use_seq;
++    R4DQuestBuf buf;
++};
++
++std::mutex& quest_mu() {
++    static std::mutex m;
++    return m;
++}
++std::vector<R4DQuestState*>& quest_states() {
++    static std::vector<R4DQuestState*> v;
++    return v;
++}
++static uint64_t g_quest_use = 0;
++
++struct R4DQuestEnv {
++    int topk, sink, recent, force;
++};
++
++R4DQuestEnv quest_env() {
++    auto geti = [](const char* name, long long dflt) -> long long {
++        const char* s = std::getenv(name);
++        if (!s || !*s) return dflt;
++        char* end = nullptr;
++        const long long v = std::strtoll(s, &end, 0);
++        return (end && end != s) ? v : dflt;
++    };
++    R4DQuestEnv e;
++    const long long tk = geti("RADIANCE_GLIMMER_QUEST_TOPK", 49152);
++    const long long sk = geti("RADIANCE_GLIMMER_QUEST_SINK", 512);
++    const long long rc = geti("RADIANCE_GLIMMER_QUEST_RECENT", 4096);
++    e.topk   = (int)std::max<long long>(0, std::min<long long>(tk, 1ll << 30));
++    e.sink   = (int)std::max<long long>(0, std::min<long long>(sk, 1ll << 30));
++    e.recent = (int)std::max<long long>(0, std::min<long long>(rc, 1ll << 30));
++    const char* f = std::getenv("RADIANCE_GLIMMER_QUEST_FORCE");
++    e.force = (f && f[0] == '1' && f[1] == 0) ? 1 : 0;
++    return e;
++}
++
++R4DQuestState* quest_state_find(const R4DArgs* a, int bits, int page_tiles, int max_pages,
++                                int seq_cap, int max_tiles) {
++    int dev = 0;
++    if (hipGetDevice(&dev) != hipSuccess) return nullptr;
++    auto& v = quest_states();
++    for (auto it = v.rbegin(); it != v.rend(); ++it) {
++        R4DQuestState* s = *it;
++        if (s->kv != a->kv || s->dev != dev || s->bits != bits || s->head_dim != a->head_dim ||
++            s->kv_heads != a->kv_heads || s->block_size != a->block_size ||
++            s->block_stride != a->kv_block_stride || s->head_stride != a->kv_head_stride ||
++            s->page_tiles != page_tiles)
++            continue;
++        if (s->max_pages >= max_pages && s->max_seqs >= seq_cap && s->max_tiles >= max_tiles)
++            return s;
++    }
++    return nullptr;
++}
++
++R4DQuestState* quest_state_get(const R4DArgs* a, int bits, int page_tiles, int max_pages,
++                               int seq_cap, int max_tiles) {
++    {
++        std::lock_guard<std::mutex> lk(quest_mu());
++        if (R4DQuestState* s = quest_state_find(a, bits, page_tiles, max_pages, seq_cap,
++                                                 max_tiles)) {
++            s->use_seq = ++g_quest_use;
++            return s;
++        }
++    }
++    std::lock_guard<std::mutex> lk(quest_mu());
++    if (R4DQuestState* s = quest_state_find(a, bits, page_tiles, max_pages, seq_cap,
++                                             max_tiles)) {
++        s->use_seq = ++g_quest_use;
++        return s;
++    }
++
++    int dev = 0;
++    if (hipGetDevice(&dev) != hipSuccess) return nullptr;
++    auto* s = new (std::nothrow) R4DQuestState();
++    if (!s) return nullptr;
++    s->kv = a->kv; s->dev = dev; s->bits = bits; s->head_dim = a->head_dim;
++    s->kv_heads = a->kv_heads; s->block_size = a->block_size;
++    s->block_stride = a->kv_block_stride; s->head_stride = a->kv_head_stride;
++    s->page_tiles = page_tiles;
++    s->max_pages = max_pages; s->max_seqs = seq_cap; s->max_tiles = max_tiles;
++    s->bounds_bytes = (size_t)seq_cap * a->kv_heads * max_pages * kBoundStride;
++    s->tags_bytes   = (size_t)seq_cap * a->kv_heads * max_pages * sizeof(uint64_t);
++    s->scores_bytes = (size_t)seq_cap * a->kv_heads * max_pages * sizeof(float);
++    s->sel_bytes    = (size_t)seq_cap * a->kv_heads * max_tiles * sizeof(int);
++    s->nsel_bytes   = (size_t)seq_cap * a->kv_heads * sizeof(int);
++    s->last_bytes   = (size_t)seq_cap * sizeof(int);
++    // Place Quest metadata in pinned mapped host memory (GTT, 0 B VRAM) so it never steals
++    // unbudgeted VRAM from the KV pool or triggers HSA BlockAllocator OOM at tight headroom.
++    auto alloc_gtt = [](void** host_p, void** dev_p, size_t bytes) -> bool {
++        if (bytes == 0) { *host_p = nullptr; *dev_p = nullptr; return true; }
++        if (hipHostMalloc(host_p, bytes, hipHostMallocMapped) != hipSuccess) return false;
++        if (hipHostGetDevicePointer(dev_p, *host_p, 0) != hipSuccess) {
++            (void)hipHostFree(*host_p); *host_p = nullptr; *dev_p = nullptr;
++            return false;
++        }
++        return true;
++    };
++    void* hb = nullptr; void* ht = nullptr; void* hs = nullptr;
++    void* hl = nullptr; void* hn = nullptr; void* hlc = nullptr;
++    void* pb = nullptr; void* pt = nullptr; void* ps = nullptr;
++    void* pl = nullptr; void* pn = nullptr; void* plc = nullptr;
++    bool ok = alloc_gtt(&hb, &pb, s->bounds_bytes);
++    ok = ok && alloc_gtt(&ht, &pt, s->tags_bytes);
++    ok = ok && alloc_gtt(&hs, &ps, s->scores_bytes);
++    ok = ok && alloc_gtt(&hl, &pl, s->sel_bytes);
++    ok = ok && alloc_gtt(&hn, &pn, s->nsel_bytes);
++    ok = ok && alloc_gtt(&hlc, &plc, s->last_bytes);
++    if (!ok) {
++        if (hb) (void)hipHostFree(hb);
++        if (ht) (void)hipHostFree(ht);
++        if (hs) (void)hipHostFree(hs);
++        if (hl) (void)hipHostFree(hl);
++        if (hn) (void)hipHostFree(hn);
++        if (hlc) (void)hipHostFree(hlc);
++        delete s;
++        return nullptr;
++    }
++    std::memset(ht, 0, s->tags_bytes);
++    std::memset(hn, 0, s->nsel_bytes);
++    std::memset(hlc, 0, s->last_bytes);
++    s->buf.bounds = (uint8_t*)pb;
++    s->buf.tags = (uint64_t*)pt;
++    s->buf.scores = (float*)ps;
++    s->buf.sel = (int*)pl;
++    s->buf.nsel = (int*)pn;
++    s->buf.last_ctx = (int*)plc;
++    s->salt = 0x9e3779b97f4a7c15ULL ^ (uint64_t)(uintptr_t)a->kv ^
++              ((uint64_t)(uint32_t)dev << 48) ^ ((uint64_t)(uint32_t)bits << 40) ^
++              ((uint64_t)(uint32_t)max_pages << 8) ^ (uint64_t)(uintptr_t)s;
++    s->use_seq = ++g_quest_use;
++    quest_states().push_back(s);
++    return s;
++}
++
++template <int NW>
++static int quest_emit_score(RadStream stream, const R4DArgs& r, const R4DQuestCfg& c,
++                            const R4DQuestBuf& b, dim3 grid, bool chain) {
++    if (chain)
++        return R4D_EMIT(stream, (r4dchain_quest_score<NW>), grid, dim3(NW * 32), 0, r, c, b);
++    return R4D_EMIT(stream, (r4d_quest_score_kernel<NW>), grid, dim3(NW * 32), 0, r, c, b);
++}
++
++/* Runs the refresh/score/select chain for this launch when Quest applies and fills r->sparse_*.
++ * Returns true when the decode kernel must take the SPARSE=1 path; false leaves r untouched
++ * (exact dense path). */
++static bool r4d_glimmer_quest_prepare(R4DArgs* r, RadStream stream, int bits) {
++    if (!r || (bits != 4 && bits != 6)) return false;
++    if (r->head_dim != 128 || r->block_size != 16 || r->kv_heads < 1 ||
++        r->q_heads != 16 * r->kv_heads || r->window != 0 || r->causal == 0 ||
++        r->causal_seq != nullptr || r->q_ld != 0 || r->kv_rep > 1)
++        return false;
++    r->sparse_tiles = nullptr;
++    r->sparse_n_tiles = nullptr;
++    r->sparse_stride = 0;
++
++    /* 64-token pages up to 512K keep the total bounds state <= ~55 MiB across 13 layers; above
++     * 512K the 128-token page halves the page count so the same budget holds to ~1M. */
++    int page_tiles = (r->max_blocks <= 32768) ? 4 : kPageTilesMax;
++    if (const char* pe = std::getenv("RADIANCE_GLIMMER_QUEST_PAGE_TILES")) {
++        int pv = std::atoi(pe);
++        if (pv == 4 || pv == 8) page_tiles = pv;
++    }
++    const int page_tok = page_tiles * kTile;
++    const R4DQuestEnv ev = quest_env();
++    if (ev.topk <= 0 || ev.topk < page_tok) return false;
++    const int threshold = ev.force ? 0
++        : (int)std::min<long long>((long long)ev.sink + ev.topk + ev.recent, (1ll << 30));
++    int ceiling = r4d_decode_depth(r);
++    if (ceiling <= 0) return false;
++    if (!ev.force && ceiling <= threshold) return false;
++
++    int max_ctx = r->max_ctx > 0 ? r->max_ctx : ceiling;
++    if (max_ctx < ceiling) max_ctx = ceiling;
++    const long long pages_ll = ((long long)max_ctx + page_tok - 1) / page_tok + 1;
++    if (pages_ll > (1ll << 26)) return false;    /* implausible; fall back to dense */
++    const int max_pages = (int)pages_ll;
++    /* Preallocate a few slots (Glimmer serves up to max_num_seqs = 3) rather than the whole
++     * configured maximum; a batch with more sequences allocates a larger state and keeps the old
++     * one alive so already-recorded tapes keep valid pointers. */
++    int seq_cap = std::max(1, r->num_seqs);
++    const int want = r->max_seqs > 0 ? r->max_seqs : r->num_seqs;
++    seq_cap = std::max(seq_cap, std::min(want, 4));
++    const int max_tiles = std::max(1, page_tiles * max_pages);
++    if (r->num_seqs > seq_cap || seq_cap * 16 < r->total_q || (r->cu_q == nullptr &&
++        r->num_seqs * r->q_len > seq_cap * 16))
++        return false;
++
++    R4DQuestState* st = quest_state_get(r, bits, page_tiles, max_pages, seq_cap, max_tiles);
++    if (!st) return false;
++
++    R4DQuestCfg c;
++    c.topk = ev.topk;
++    c.sink = ev.sink;
++    c.recent = ev.recent;
++    c.threshold = threshold;
++    c.page_tiles = page_tiles;
++    c.max_pages = st->max_pages;
++    c.max_tiles = st->max_tiles;
++    c.num_seqs = r->num_seqs;
++    c.kv_heads = r->kv_heads;
++    c.salt = st->salt;
++    const R4DQuestBuf b = st->buf;
++
++    const int pages_cap = std::min(st->max_pages, (ceiling + page_tok - 1) / page_tok);
++    if (pages_cap <= 0) return false;
++    const int page_blocks = (pages_cap + kPreWarps - 1) / kPreWarps;
++    const bool chain = r->chain != 0;
++
++    int rc;
++    const dim3 pgrid(page_blocks, r->kv_heads, r->num_seqs);
++    if (bits == 4) {
++        if (chain) rc = R4D_EMIT(stream, (r4dchain_quest_prep<4>), pgrid, dim3(kPreWarps * 32), 0, *r, c, b);
++        else       rc = R4D_EMIT(stream, (r4d_quest_prep_kernel<4>), pgrid, dim3(kPreWarps * 32), 0, *r, c, b);
++    } else {
++        if (chain) rc = R4D_EMIT(stream, (r4dchain_quest_prep<6>), pgrid, dim3(kPreWarps * 32), 0, *r, c, b);
++        else       rc = R4D_EMIT(stream, (r4d_quest_prep_kernel<6>), pgrid, dim3(kPreWarps * 32), 0, *r, c, b);
++    }
++    if (rc != RAD_OK) return false;
++
++    const int band = std::max(1, std::min(16, r->q_len));
++    const dim3 sgrid(std::max(1, (pages_cap + kScorePblk - 1) / kScorePblk), r->kv_heads, r->num_seqs);
++    if (band <= 1)      rc = quest_emit_score<2>(stream, *r, c, b, sgrid, chain);
++    else if (band <= 2) rc = quest_emit_score<4>(stream, *r, c, b, sgrid, chain);
++    else if (band <= 4) rc = quest_emit_score<8>(stream, *r, c, b, sgrid, chain);
++    else                rc = quest_emit_score<16>(stream, *r, c, b, sgrid, chain);
++    if (rc != RAD_OK) return false;
++
++    const dim3 selgrid(r->num_seqs, r->kv_heads);
++    if (chain)
++        rc = R4D_EMIT(stream, (r4dchain_quest_select), selgrid, dim3(kSelThreads), 0, *r, c, b);
++    else
++        rc = R4D_EMIT(stream, (r4d_quest_select_kernel), selgrid, dim3(kSelThreads), 0, *r, c, b);
++    if (rc != RAD_OK) return false;
++
++    r->sparse_tiles = st->buf.sel;
++    r->sparse_n_tiles = st->buf.nsel;
++    r->sparse_stride = st->max_tiles;
++    return true;
++}
++
++// ------------------------------------------------------------------ test / debug probes
++
++extern "C" int r4d_glimmer_quest_probe(const void* kv, int seq, int kvh, int* n_tiles, int* tiles,
++                                       int cap) {
++    if (!kv || seq < 0 || kvh < 0) return -1;
++    R4DQuestState* s = nullptr;
++    {
++        std::lock_guard<std::mutex> lk(quest_mu());
++        for (R4DQuestState* t : quest_states())
++            if (t->kv == kv && (!s || t->use_seq > s->use_seq)) s = t;
++    }
++    if (!s || seq >= s->max_seqs || kvh >= s->kv_heads) return -1;
++    const size_t si = (size_t)seq * s->kv_heads + (size_t)kvh;
++    int n = 0;
++    if (hipMemcpy(&n, s->buf.nsel + si, sizeof(int), hipMemcpyDeviceToHost) != hipSuccess)
++        return -1;
++    if (n_tiles) *n_tiles = n;
++    if (tiles && cap > 0) {
++        const int m = std::min(cap, std::max(0, n));
++        if (m > 0 && hipMemcpy(tiles, s->buf.sel + si * s->max_tiles,
++                               (size_t)m * sizeof(int), hipMemcpyDeviceToHost) != hipSuccess)
++            return -1;
++    }
++    return 0;
++}
++
++extern "C" int r4d_glimmer_quest_bounds_probe(const void* kv, int seq, int kvh, int page,
++                                              void* out_bound, uint64_t* out_tag) {
++    if (!kv || seq < 0 || kvh < 0 || page < 0) return -1;
++    R4DQuestState* s = nullptr;
++    {
++        std::lock_guard<std::mutex> lk(quest_mu());
++        for (R4DQuestState* t : quest_states())
++            if (t->kv == kv && (!s || t->use_seq > s->use_seq)) s = t;
++    }
++    if (!s || seq >= s->max_seqs || kvh >= s->kv_heads || page >= s->max_pages) return -1;
++    const size_t ti = ((size_t)seq * s->kv_heads + kvh) * (size_t)s->max_pages + (size_t)page;
++    if (out_bound && hipMemcpy(out_bound, s->buf.bounds + ti * kBoundStride, kBoundStride,
++                               hipMemcpyDeviceToHost) != hipSuccess)
++        return -1;
++    if (out_tag && hipMemcpy(out_tag, s->buf.tags + ti, sizeof(uint64_t),
++                             hipMemcpyDeviceToHost) != hipSuccess)
++        return -1;
++    return 0;
++}
++
++extern "C" void r4d_glimmer_quest_reset(void) {
++    std::lock_guard<std::mutex> lk(quest_mu());
++    for (R4DQuestState* s : quest_states()) {
++        (void)hipMemset(s->buf.tags, 0, s->tags_bytes);
++        (void)hipMemset(s->buf.nsel, 0, s->nsel_bytes);
++        (void)hipMemset(s->buf.last_ctx, 0, s->last_bytes);
++    }
++    (void)hipDeviceSynchronize();
++}
++
++}  // namespace r4d_quest
++
++#endif  // R4D_GLIMMER_QUEST_H

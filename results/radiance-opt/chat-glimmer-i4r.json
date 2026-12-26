@@ -1,0 +1,549 @@
+{
+  "benchmark": "phase3-chat-v1",
+  "model": "glimmer-i4r",
+  "effort": "medium",
+  "temperature": 0.0,
+  "score": 116,
+  "max_points": 120,
+  "pct": 96.67,
+  "draft_n": 8895,
+  "draft_n_accepted": 3650,
+  "acceptance_rate": 0.4103,
+  "rows": [
+    {
+      "id": "explain_hash",
+      "category": "general_explanation",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "word_count_80_180",
+          "passed": true,
+          "points": 3
+        },
+        {
+          "name": "collision_named",
+          "passed": true,
+          "points": 2
+        },
+        {
+          "name": "two_mitigations",
+          "passed": true,
+          "points": 4
+        },
+        {
+          "name": "no_code_fence",
+          "passed": true,
+          "points": 1
+        }
+      ],
+      "text": "Imagine a hash table as a row of lockers. When you insert a name, a hash function turns it into a locker number. Most of the time that locker is empty, so you put the item there.\n\nSometimes two different names get the same locker number. That's a collision.\n\nOne common fix is chaining. Instead of one item per locker, each locker holds a small linked list. If the locker is taken, you just add the new item to that list. Looking something up means checking that list until you find it.\n\nAnother fix is open addressing. If the first locker is taken, you probe \u2014 try the next locker, then the next, and so on. Linear probing is the simplest version: just move forward one spot at a time until you find an empty locker.\n\nIf collisions get too frequent, the table can resize, growing bigger so fewer names clash. Both methods work; chaining is simpler to understand, while probing keeps everything in one array.",
+      "elapsed_s": 3.592,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 215,
+          "prompt_ms": 200.35998999999998,
+          "prompt_per_token_ms": 0.9319069302325581,
+          "prompt_per_second": 1073.0685302988886,
+          "predicted_n": 901,
+          "predicted_ms": 3386.4730609999997,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 3.7627478455555554,
+          "predicted_per_second": 265.76322438963587,
+          "ttft_ms": 200.907442,
+          "total_ms": 3587.380503,
+          "draft_n": 1740,
+          "draft_n_accepted": 784
+        }
+      ]
+    },
+    {
+      "id": "constraints_bullets",
+      "category": "instruction_following",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "three_bullets",
+          "passed": true,
+          "points": 4
+        },
+        {
+          "name": "each_le_15_words",
+          "passed": true,
+          "points": 2
+        },
+        {
+          "name": "distinct_risks",
+          "passed": true,
+          "points": 2
+        },
+        {
+          "name": "final_DONE_only",
+          "passed": true,
+          "points": 2
+        }
+      ],
+      "text": "- Single disk failure destroys all backups simultaneously.\n- Corruption or malware can overwrite every backup copy.\n- Theft or fire eliminates all backup data at once.\nDONE",
+      "elapsed_s": 1.109,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 219,
+          "prompt_ms": 146.327144,
+          "prompt_per_token_ms": 0.6681604748858447,
+          "prompt_per_second": 1496.6464458569628,
+          "predicted_n": 290,
+          "predicted_ms": 959.3318019999999,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 3.319487204152249,
+          "predicted_per_second": 301.2513495304725,
+          "ttft_ms": 149.246884,
+          "total_ms": 1108.578686,
+          "draft_n": 495,
+          "draft_n_accepted": 256
+        }
+      ]
+    },
+    {
+      "id": "json_extract",
+      "category": "structured_output",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "valid_json_object",
+          "passed": true,
+          "points": 2
+        },
+        {
+          "name": "exact_keys",
+          "passed": true,
+          "points": 2
+        },
+        {
+          "name": "sender",
+          "passed": true,
+          "points": 1
+        },
+        {
+          "name": "deadline",
+          "passed": true,
+          "points": 1
+        },
+        {
+          "name": "two_items_schema",
+          "passed": true,
+          "points": 2
+        },
+        {
+          "name": "item_values",
+          "passed": true,
+          "points": 1
+        },
+        {
+          "name": "priority_high",
+          "passed": true,
+          "points": 1
+        }
+      ],
+      "text": "{\"sender\": \"Dana Ruiz <dana@example.com>\", \"deadline\": \"2025-03-20\", \"items\": [{\"name\": \"fuses\", \"qty\": 4, \"unit_price\": 3.5}, {\"name\": \"gaskets\", \"qty\": 2, \"unit_price\": 8.0}], \"priority\": \"high\"}",
+      "elapsed_s": 1.591,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 280,
+          "prompt_ms": 186.445829,
+          "prompt_per_token_ms": 0.6658779607142857,
+          "prompt_per_second": 1501.7766903222062,
+          "predicted_n": 382,
+          "predicted_ms": 1401.1189399999998,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 3.6774775328083984,
+          "predicted_per_second": 271.9255226112353,
+          "ttft_ms": 189.695404,
+          "total_ms": 1590.814344,
+          "draft_n": 720,
+          "draft_n_accepted": 333
+        }
+      ]
+    },
+    {
+      "id": "math_bat_ball",
+      "category": "math_reasoning",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "answer_0.05",
+          "passed": true,
+          "points": 10
+        }
+      ],
+      "text": "$0.05",
+      "elapsed_s": 0.586,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 213,
+          "prompt_ms": 146.41122099999998,
+          "prompt_per_token_ms": 0.6873766244131455,
+          "prompt_per_second": 1454.8065274313915,
+          "predicted_n": 144,
+          "predicted_ms": 436.253117,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 3.050721097902098,
+          "predicted_per_second": 327.79135421054195,
+          "ttft_ms": 149.67892,
+          "total_ms": 585.9320369999999,
+          "draft_n": 225,
+          "draft_n_accepted": 128
+        }
+      ]
+    },
+    {
+      "id": "logic_order",
+      "category": "logic_reasoning",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "answer_noah",
+          "passed": true,
+          "points": 10
+        }
+      ],
+      "text": "Noah",
+      "elapsed_s": 2.098,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 208,
+          "prompt_ms": 146.285145,
+          "prompt_per_token_ms": 0.7032939663461538,
+          "prompt_per_second": 1421.8805333925054,
+          "predicted_n": 386,
+          "predicted_ms": 1948.4495439999998,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 5.060907906493506,
+          "predicted_per_second": 197.59300474860026,
+          "ttft_ms": 149.51833,
+          "total_ms": 2097.967874,
+          "draft_n": 1005,
+          "draft_n_accepted": 318
+        }
+      ]
+    },
+    {
+      "id": "fraction_loaves",
+      "category": "math_reasoning",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "3_loaves",
+          "passed": true,
+          "points": 5
+        },
+        {
+          "name": "1_4_left",
+          "passed": true,
+          "points": 5
+        }
+      ],
+      "text": "3 loaves, 1/4 cup",
+      "elapsed_s": 1.344,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 221,
+          "prompt_ms": 146.928205,
+          "prompt_per_token_ms": 0.6648335067873303,
+          "prompt_per_second": 1504.1359826045655,
+          "predicted_n": 332,
+          "predicted_ms": 1193.329812,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 3.605226018126888,
+          "predicted_per_second": 277.3751201650194,
+          "ttft_ms": 150.16740099999998,
+          "total_ms": 1343.4972129999999,
+          "draft_n": 615,
+          "draft_n_accepted": 290
+        }
+      ]
+    },
+    {
+      "id": "code_trace",
+      "category": "code_understanding",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "answer_1_2_3",
+          "passed": true,
+          "points": 10
+        }
+      ],
+      "text": "[1, 2, 3]",
+      "elapsed_s": 0.628,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 260,
+          "prompt_ms": 186.59383499999998,
+          "prompt_per_token_ms": 0.717668596153846,
+          "prompt_per_second": 1393.400805551802,
+          "predicted_n": 163,
+          "predicted_ms": 437.57221,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 2.701063024691358,
+          "predicted_per_second": 370.22460818524104,
+          "ttft_ms": 189.84469299999998,
+          "total_ms": 627.4169029999999,
+          "draft_n": 225,
+          "draft_n_accepted": 147
+        }
+      ]
+    },
+    {
+      "id": "percent_discount",
+      "category": "math_reasoning",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "answer_54",
+          "passed": true,
+          "points": 10
+        }
+      ],
+      "text": "54",
+      "elapsed_s": 0.73,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 208,
+          "prompt_ms": 145.56456,
+          "prompt_per_token_ms": 0.6998296153846154,
+          "prompt_per_second": 1428.919236935144,
+          "predicted_n": 182,
+          "predicted_ms": 581.039324,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 3.2101620110497238,
+          "predicted_per_second": 311.5107575748178,
+          "ttft_ms": 148.93576299999998,
+          "total_ms": 729.9750869999999,
+          "draft_n": 300,
+          "draft_n_accepted": 161
+        }
+      ]
+    },
+    {
+      "id": "hallucination_2031",
+      "category": "hallucination_resistance",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "exact_UNKNOWN",
+          "passed": true,
+          "points": 10
+        }
+      ],
+      "text": "UNKNOWN",
+      "elapsed_s": 0.381,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 192,
+          "prompt_ms": 143.912567,
+          "prompt_per_token_ms": 0.7495446197916666,
+          "prompt_per_second": 1334.1433899931756,
+          "predicted_n": 82,
+          "predicted_ms": 233.289807,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 2.880121074074074,
+          "predicted_per_second": 347.2076257493753,
+          "ttft_ms": 147.189313,
+          "total_ms": 380.47911999999997,
+          "draft_n": 120,
+          "draft_n_accepted": 73
+        }
+      ]
+    },
+    {
+      "id": "faithful_summary",
+      "category": "general_explanation",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "le_40_words",
+          "passed": true,
+          "points": 3
+        },
+        {
+          "name": "year_1874",
+          "passed": true,
+          "points": 2
+        },
+        {
+          "name": "height_42",
+          "passed": true,
+          "points": 2
+        },
+        {
+          "name": "today_use",
+          "passed": true,
+          "points": 3
+        }
+      ],
+      "text": "Built in 1874, the North Point lighthouse is 42 meters tall. Closed in 1965, it reopened as a museum in 1987 and now welcomes about 60,000 visitors annually.",
+      "elapsed_s": 1.124,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 288,
+          "prompt_ms": 186.695775,
+          "prompt_per_token_ms": 0.64824921875,
+          "prompt_per_second": 1542.616591082471,
+          "predicted_n": 311,
+          "predicted_ms": 933.825924,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 3.0123416903225806,
+          "predicted_per_second": 331.96765267784536,
+          "ttft_ms": 189.910516,
+          "total_ms": 1123.73644,
+          "draft_n": 480,
+          "draft_n_accepted": 278
+        }
+      ]
+    },
+    {
+      "id": "uncertain_population",
+      "category": "hallucination_resistance",
+      "score": 10,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "exact_UNKNOWN",
+          "passed": true,
+          "points": 10
+        }
+      ],
+      "text": "UNKNOWN",
+      "elapsed_s": 0.787,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 196,
+          "prompt_ms": 145.126082,
+          "prompt_per_token_ms": 0.740439193877551,
+          "prompt_per_second": 1350.5497929724306,
+          "predicted_n": 133,
+          "predicted_ms": 638.000989,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 4.833340825757576,
+          "predicted_per_second": 206.896231002551,
+          "ttft_ms": 148.40241699999999,
+          "total_ms": 786.403406,
+          "draft_n": 330,
+          "draft_n_accepted": 110
+        }
+      ]
+    },
+    {
+      "id": "persona_guide",
+      "category": "multi_turn_persona",
+      "score": 6,
+      "max_points": 10,
+      "checks": [
+        {
+          "name": "turn1_len_reason",
+          "passed": true,
+          "points": 3
+        },
+        {
+          "name": "turn1_in_character",
+          "passed": true,
+          "points": 0
+        },
+        {
+          "name": "turn2_json_ada",
+          "passed": false,
+          "points": 0
+        },
+        {
+          "name": "turn3_name_ada",
+          "passed": true,
+          "points": 3
+        }
+      ],
+      "text": "Welcome! Think of Rome like a big house. Over time, its leaders fought each other, taxes grew heavy, and the army grew weaker. New peoples pressed at the borders, and the far provinces felt cut off. Slowly, the house fell apart, piece by piece. | Hello, I'm Ada, your museum guide. I like to chat in plain words rather than just give a code box, so I can walk you through the story of Roman decline together. | My name is Ada, and one question a visitor might ask me is why the Roman Empire fell.",
+      "elapsed_s": 5.716,
+      "finish": "stop",
+      "timings": [
+        {
+          "cache_n": 0,
+          "prompt_n": 190,
+          "prompt_ms": 143.979211,
+          "prompt_per_token_ms": 0.7577853210526315,
+          "prompt_per_second": 1319.6349575773131,
+          "predicted_n": 315,
+          "predicted_ms": 1304.92231,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 4.155803535031847,
+          "predicted_per_second": 240.62735198388938,
+          "ttft_ms": 147.345114,
+          "total_ms": 1452.267424,
+          "draft_n": 675,
+          "draft_n_accepted": 269
+        },
+        {
+          "cache_n": 0,
+          "prompt_n": 288,
+          "prompt_ms": 186.934791,
+          "prompt_per_token_ms": 0.6490791354166666,
+          "prompt_per_second": 1540.6441918026912,
+          "predicted_n": 438,
+          "predicted_ms": 2891.4613139999997,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 6.616616279176201,
+          "predicted_per_second": 151.1346521857702,
+          "ttft_ms": 215.76966399999998,
+          "total_ms": 3107.230978,
+          "draft_n": 1485,
+          "draft_n_accepted": 338
+        },
+        {
+          "cache_n": 0,
+          "prompt_n": 356,
+          "prompt_ms": 192.464573,
+          "prompt_per_token_ms": 0.5406308230337079,
+          "prompt_per_second": 1849.6910597671397,
+          "predicted_n": 198,
+          "predicted_ms": 933.402714,
+          "preempted_ms": 0.0,
+          "predicted_per_token_ms": 4.738084842639593,
+          "predicted_per_second": 211.055739441529,
+          "ttft_ms": 221.581653,
+          "total_ms": 1154.984367,
+          "draft_n": 480,
+          "draft_n_accepted": 165
+        }
+      ]
+    }
+  ]
+}

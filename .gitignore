@@ -10,6 +10,7 @@
 !/BENCHMARKS.md
 !/SAMPLING.md
 !/STRATA-NEMO.md
+!/KLD-AND-KV-ANALYSIS.md
 !/patches/
 !/patches/README.md
 !/patches/*.patch
@@ -17,12 +18,16 @@
 !/patches/recipes/*
 !/patches/custom-quants/
 !/patches/custom-quants/*
+!/patches/radiance-wave3/
+!/patches/radiance-wave3/*
 !/verify.py
 !/results/
 !/results/overview.csv
 !/results/models.txt
 !/results/engines.tsv
 !/results/omp-release.tsv
+!/results/radiance-opt/
+!/results/radiance-opt/*
 !/openbot-eval/
 !/openbot-eval/README.md
 !/openbot-eval/DIALOGUE.md

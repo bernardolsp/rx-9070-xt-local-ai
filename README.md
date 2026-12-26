@@ -10,7 +10,8 @@ All measurements run on one desktop PC with an AMD Radeon RX 9070 XT 16 GB (`gfx
 
 ## Quick links
 
-- Recipes and kernel patches: [patches/README.md](patches/README.md)
+- Recipes and kernel patches: [patches/README.md](patches/README.md) and [Radiance Wave 1 to Wave 3 patch breakdown](patches/radiance-wave3/README.md)
+- KV-cache KLD and PR `#1743` sure-position overturn analysis: [KLD-AND-KV-ANALYSIS.md](KLD-AND-KV-ANALYSIS.md)
 - Custom 16 GB VRAM + 32 GB RAM quants (how we built them + prebuilt Hugging Face `.rad` downloads): [patches/custom-quants/README.md](patches/custom-quants/README.md) · [`Coder393 Calib 16.7 GiB`](https://huggingface.co/eumesmobernas/Muse-Glimmer-1.5-30B-Coder393-IQ4R-S-V4-Calib-Radiance) · [`Breadchonk v3.0 37 GiB`](https://huggingface.co/eumesmobernas/Breadchonk-Nano-95B-v3-DownBoost-37G-Radiance)
 - One-page quick reference: [TLDR.md](TLDR.md)
 - Open-source agentic benchmarks: [deep-eng-v1](deep-eng/README.md) and [deep-eng-v2](deep-eng-v2/README.md)
@@ -19,13 +20,13 @@ All measurements run on one desktop PC with an AMD Radeon RX 9070 XT 16 GB (`gfx
 
 ## Measured configurations at a glance
 
-All three active models run from one patched Radiance `v2.13.0` binary behind `llama-swap v286`. When vision is active, the image encoder stays in host RAM (`0 B` VRAM) and reduces the context limit slightly to keep zero swap growth on 32 GB of RAM.
+All three active models run from one patched Radiance `v2.13.0` Wave 3 binary behind `llama-swap v286`. With PR `#1749` (`vision-tower-placement: disk`, by `@rescbr`), both Glimmer and NemoChonk keep their image encoders on NVMe (`0 B` VRAM and `0 B` idle RAM), load them on demand for image requests, and release host RAM afterward with `+0.0 MiB` swap across live hotswaps.
 
-| Model and quant | Context (with vision / text-only) | Parallel slots | Code decode | Prose decode | Cold prefill | Cold load | Benchmarks (`infra` / `v1` / `v2`) |
+| Model and quant | Context (with disk vision) | Parallel slots | Code decode | Prose decode | Cold prefill | Cold load | Benchmarks (`infra` / `chat` / `v1` / `v2`) |
 |---|---|---|---|---|---|---|---|
-| Muse Glimmer 1.5 30B (`Coder393 Calib i8head`, `i6r` KV) | 512K / 590K | 3 | 185 to 221 t/s (379 peak; 218 to 263 3-slot) | 98.4 t/s | 969 t/s (120K) | 3.5 s | 100 / 100 / 100 |
-| Muse Glimmer 1.5 30B (`Coder393 Calib i8head`, `i4r` KV) | 768K / 890K | 3 | 168 to 271 t/s (286 3-slot) | 92.2 t/s | 969 t/s (120K) | 3.5 s | 100 / 100 / 100 |
-| NemoChonk-Nano 95B (`Breadchonk v3.0 37G`, `FP8` KV) | text-only 320K (`IQ2R-XL` 320K w/ vision) | 1 | 115 to 131 t/s | 98.3 t/s | 4,234 to 4,964 t/s | 12.0 s | 100 / 100 / 100 |
+| Muse Glimmer 1.5 30B (`Coder393 Calib i8head`, `i6r` KV) | 524K | 3 | 229.7 avg / 393.9 peak (67.0 s `infra`, 218 to 263 3-slot) | 98.4 t/s | 2,125.4 t/s (120K) | 3.5 s | 100 / 120 / 100 / 100 |
+| Muse Glimmer 1.5 30B (`Coder393 Calib i8head`, `i4r` KV + Quest V2.1) | 786K | 3 | 218.0 avg / 352.3 peak (132.1 t/s at 730K) | 92.2 t/s | 1,974.5 t/s (`MALL=1`) | 3.5 s | 91 / 116 / 100 / 100 |
+| NemoChonk-Nano 95B (`Breadchonk v3.0 37G`, `i6r` KV) | 512K native VRAM + disk Pixtral Vision | 1 | 115.2 avg / 132.3 peak (`66.9 t/s` at 500K) | 98.3 t/s | 4,026 to 4,964 t/s | 12.0 s | 99 / 120 / 100 / 100 |
 | Qwen4-35B-A3B (`StillDeadcode 1215`, `INT8` KV) | 307K (text-only) | 3 | 272 to 283 t/s | 172 to 207 t/s | 8,435 t/s (16K) | 9.6 s | 87 (`T=1.0`) / not run / not run |
 | NemoChonk-Nano 95B ExLlamaV3 fallback (`SC2.60bpw`, `Q4` KV) | 256K (text-only) | 2 (at 128K) | 107 to 128 t/s | 106.6 t/s (DevBench) | 1,872 to 2,321 t/s | 31 s | 100 / Feature eval 76.5 |
 
@@ -60,7 +61,7 @@ Two patterns stand out in the data. First, Gemini 4 Neon still needed about 40% 
 Every local setup on 16 GB of VRAM and 32 GB of RAM comes with hard limits. The list below records every drawback we observed and every optimization we tested and rejected.
 
 - Glimmer recall past 400K tokens: Glimmer 1.5 hits 100% exact multi-needle recall at 350K tokens across `i8`, `i6r`, and `i4r` KV caches, and stays at 2/3 exact recall at 600K (`i6r`). Past 400K to 500K tokens on repetitive history, the 13 global layers dilute attention mass and occasionally swap one distant ID for a neighbor ID. Because those 13 layers use no positional encoding (`NoPE`), higher KV precision (`Q6`/`i8`) and `FP64` RoPE did not remove that ceiling.
-- Glimmer cold prefill speed: Glimmer reads uncached prompts at 969 tok/s (about 4.2 minutes for a cold 245K prompt). Cached follow-up turns stay fast (0.15 s to 0.39 s time to first token). When cold prefill speed matters most, use NemoChonk (4,964 tok/s) or Qwen4 (8,435 tok/s).
+- Glimmer cold prefill speed: Wave 3 (`max-num-batched-tokens: 1024`, fused rotated KV store, and `RADIANCE_I4R_PREFILL_FP8=1`) lifted 120K cold prefill from 969 tok/s to 2,125.4 tok/s (2.19x) and 350K cold prefill from 1,041 tok/s to 1,474.5 tok/s. PR `#1781` also keeps interior checkpoints so resuming a 43K partial prefix inside an 87K prompt drops from 10.33 s to 0.23 s (44.8x). When even faster cold prefill matters most, use NemoChonk (4,026 to 4,964 tok/s) or Qwen4 (8,435 tok/s).
 - NemoChonk reasoning loops and concurrency: Without a reasoning cap, NemoChonk `IQ2R-XL` looped inside `<think>` on a unified-diff task and scored 90/100 on `infra-code-v1`. Setting `thinking-token-budget: 6144` resolved that loop and raised the score to 100/100. On Radiance, NemoChonk runs one active request at a time (`max-num-seqs: 1`), and its 2-bit routed experts carry `0.0494` KLD. If you need 2 parallel slots or lower weight KLD (`0.0155`), use the ExLlamaV3 `SC2.60bpw` fallback.
 - Scope limit of `deep-eng-v1` and `deep-eng-v2`: Self-contained repositories of 6 to 16 files with a clear `ISSUE.md` test mathematical and concurrency correctness, not navigation inside 500,000-line legacy codebases. Use our 2-hour [full-stack feature evaluation (`openbot-eval`)](openbot-eval/README.md) and Terminal-Bench runs alongside them.
 - Rejected optimization, SculptAttention (`#1650`): slowed 240K prefill by 15% to 20% and broke incremental prefix reuse.
@@ -68,6 +69,7 @@ Every local setup on 16 GB of VRAM and 32 GB of RAM comes with hard limits. The 
 - Rejected CPU tail on 6-core Ryzen 7600X: decoding 2-bit NemoChonk experts on the CPU slowed generation by 14% compared to PCIe streaming to the GPU.
 - Rejected quant, `nemochonk-nano-iq3r-xs-mtp.rad` (41.1 GiB): spilled 4 GiB into system swap on 32 GB of RAM.
 - Rejected memory approach, plain RAM paging for dense Glimmer KV: dense attention reads every token at every step, so PCIe bandwidth caps decode below 15 tok/s.
+- Rejected Wave 3 experiments (documented in [patches/radiance-wave3/README.md](patches/radiance-wave3/README.md)): pre-mixer GPU SDMA expert prefetch (`p2-nemo-xp`, bit-exact but 33% slower from mixer host-sync stalls), TensorFold DFlash-2 on NemoChonk (`46.5` to `83.1 t/s` vs `95.4 t/s` MTP-3), Quest V2 L2-normalized unrotated scoring (`1/3` recall regression, replaced by Quest V2.1), and `RADIANCE_IQR_PREFILL_MALL=1` as global default (`-7.1%` 120K prefill, kept opt-in on `-1m` for `+220 MiB` VRAM).
 
 ## How to reproduce
 
@@ -82,7 +84,8 @@ The Radiance repository on Codeberg now requires a Codeberg login. Anonymous req
 
 | Path | Contents |
 |---|---|
-| [patches/](patches/README.md) | RDNA4 (`gfx1201`) patches for Radiance and ExLlamaV3, YAML recipes, Containerfiles, and `llama-swap` example |
+| [patches/](patches/README.md) | RDNA4 (`gfx1201`) patches for Radiance (including [Wave 1 to Wave 3](patches/radiance-wave3/README.md)) and ExLlamaV3, YAML recipes, Containerfiles, and `llama-swap` example |
+| [KLD-AND-KV-ANALYSIS.md](KLD-AND-KV-ANALYSIS.md) | 4-domain OOD KV-cache KLD and PR `#1743` sure-position overturn analysis across Glimmer and NemoChonk, with 22 raw receipts in `results/radiance-opt/` |
 | [deep-eng/](deep-eng/README.md) | Open-source `deep-eng-v1` benchmark (7 multi-file systems tasks, 49 hidden checks) |
 | [deep-eng-v2/](deep-eng-v2/README.md) | Open-source `deep-eng-v2` benchmark (2 Go 3D graphics engines, VM/GC, LSM-Tree, CRDT, and polyglot monorepo, 55 hidden checks) |
 | [models/](models/README.md) | Per-model measurements, tuning notes, and `infra-code-v1` details |
@@ -100,7 +103,7 @@ Run `python3 verify.py` with Python 3.10 or newer to check all tables, CSV total
 This repository builds on open-source inference engines, pull requests, and community quantizations.
 
 - Engines and tools: [`StillDeadcode/radiance`](https://codeberg.org/StillDeadcode/radiance) (requires a Codeberg login), [`turboderp-org/exllamav3`](https://github.com/turboderp-org/exllamav3), [`parth-thakre/exl3-rdna4-recipes`](https://github.com/parth-thakre/exl3-rdna4-recipes), [`mostlygeek/llama-swap`](https://github.com/mostlygeek/llama-swap), [`Niko1221/Strata`](https://github.com/Niko1221/Strata), and [`ggml-org/llama.cpp`](https://github.com/ggml-org/llama.cpp).
-- Pull request authors ported or combined in `patches/`: `@lazm0` (ExLlamaV3 `#836`), `@dev-gvs` (ExLlamaV3 `#821`), `@Scorpoon` (ExLlamaV3 `#791`, `#813`, `#816`), `@LINCOLN-LCL` (ExLlamaV3 `#837`), `@ErikBAndersen` (Radiance `#1552`, `#1561`), and `@StillDeadcode` and Radiance contributors (`#1685`).
+- Pull request authors and issue reporters ported or combined in `patches/`: `@ErikBAndersen` (Radiance `#1552`, `#1561`, `#1657`, `#1743`, `#1745`, `#1767`, `#1781`, `#1782`), `@gostar` (Radiance `#1796`, `#1798`, `#1799` porting `TP4-Lab` `i8a8` work), `@rescbr` (Radiance `#1749`), `@demilenos` (Radiance `#1675`), `@gregnetau` (Radiance `#1673`), `@Hermsi1337` (Radiance `#1730`), `@Sergey7210` (Radiance `#1751`), `@meeow` (Radiance `#1752`), `@Hero422` (Radiance `#1761`), `@rexnode` (Radiance issue `#1656`), `@StillDeadcode` and Radiance contributors (`#1566`, `#1573`, `#1685`), `@lazm0` (ExLlamaV3 `#836`), `@dev-gvs` (ExLlamaV3 `#821`), `@Scorpoon` (ExLlamaV3 `#791`, `#813`, `#816`), and `@LINCOLN-LCL` (ExLlamaV3 `#837`).
 - Quantizers, Hessians, and post-trainers: [`nerkyor`](https://huggingface.co/nerkyor/Muse-Glimmer-1.5-30B-Coder393-EfficientThink), [`gostar77`](https://huggingface.co/datasets/gostar77/muse-glimmer-1.5-30b-iq6r-v4-calibration), [`chleba`](https://huggingface.co/chleba/breadchonk-nano-95b), [`StillDeadcode`](https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iqr-v4), [`dannybastos`](https://huggingface.co/dannybastos/Muse-Glimmer-1.5-30B-IQ4R-S-V4-DFlash2-Radiance), [`danielcherubini`](https://huggingface.co/danielcherubini/NemoChonk-Nano-95B-A7B-Preview-Radiance), [`rkcth`](https://huggingface.co/rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4), [`Danielkgr`](https://huggingface.co/Danielkgr/Muse-Glimmer-1.5-30B-IQ4R-Radiance), [`spiritbuun`](https://huggingface.co/spiritbuun/Muse-Glimmer-1.5-30B-EXL3-KFC-3.35bpw), [`mrv777`](https://huggingface.co/mrv777/Muse-Glimmer-1.5-30B-EXL3-3.50bpw-KV8-Abliterated), [`Honkware`](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-assistant-exl3-3.0bpw), and [`theroyallab`](https://huggingface.co/theroyallab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed).
 
 All measurements cover December 2026 on one machine. Raw chat logs, credentials, and host-specific scripts stay outside this repository.
