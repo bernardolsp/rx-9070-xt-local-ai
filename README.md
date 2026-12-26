@@ -30,12 +30,22 @@ All three active models run from one patched Radiance `v2.13.0` Wave 3 binary be
 | Qwen4-35B-A3B (`StillDeadcode 1215`, `INT8` KV) | 307K (text-only) | 3 | 272 to 283 t/s | 172 to 207 t/s | 8,435 t/s (16K) | 9.6 s | 87 (`T=1.0`) / not run / not run |
 | NemoChonk-Nano 95B ExLlamaV3 fallback (`SC2.60bpw`, `Q4` KV) | 256K (text-only) | 2 (at 128K) | 107 to 128 t/s | 106.6 t/s (DevBench) | 1,872 to 2,321 t/s | 31 s | 100 / Feature eval 76.5 |
 
+## Stock Radiance v2.13.0 vs. our patch stack
+
+Stock Radiance `v2.13.0` runs Muse Glimmer 1.5 with linear speculative decoding (`134.8 t/s` on our 8-request coding suite), `i8` global KV (`~450K` max context), and `969 t/s` 120K cold prefill, while NemoChonk-Nano 95B stops at `320K` native VRAM (`FP8` KV, `53.3 t/s` at 216K). Each patch layer adds a measured gain on the same 16 GB RX 9070 XT and 32 GB RAM machine while keeping `+0.0 MiB` swap growth and `0` PR `#1743` sure-position flips.
+
+![Stock Radiance v2.13.0 vs. Our Patch Stack](assets/radiance-stock-vs-patched.png)
+
+![Wave 3 KLD and Throughput Comparison](assets/radiance-wave3-kld.png)
+
+Full patch explanations, GPU oracle test counts, and rejected experiments live in [patches/radiance-wave3/README.md](patches/radiance-wave3/README.md). The four-domain out-of-distribution KLD and PR `#1743` sure-position overturn study lives in [KLD-AND-KV-ANALYSIS.md](KLD-AND-KV-ANALYSIS.md).
+
 ## How the weights and KV cache are quantized
 
 Quantization shrinks model weights and key-value (KV) cache tensors so they fit in smaller memory. The file names alone can mislead readers, so the list below states the exact precision of each part.
 
 - Muse Glimmer 1.5 30B (`Coder393 Calib i8head`, 16.66 GiB on disk; see [patches/custom-quants/README.md](patches/custom-quants/README.md)) builds on the `dannybastos` `i8head` layout using `nerkyor`'s `Coder393-EfficientThink` weights, `gostar77`'s full 7-projection GPTQ Hessians across all 52 layers, and 4-bit keystone `ffn_down` layers (`blk.0, 1, 50, 51`). That lowered held-out perplexity by 1.34% (1.44% on unseen code, 1.13% on WikiText-2), cut `infra-code-v1` tokens by 18.4%, and lifted `deep-eng-v2` from 95/100 to 100/100. Its `lm_head` and all 39 sliding-window KV rings stay at `INT8`; the 13 global layers use rotated `i6r` or `i4r` KV; embeddings (2.5 GiB), selector codebooks (207 MiB), and `INT8` vision (1.65 GiB) stay in RAM.
-- NemoChonk-Nano 95B (`Breadchonk v3.0 37G`, 37.04 GiB on disk, 33.93 GiB loaded text-only) is assembled locally on CPU for `$0` using `rad-convert --reuse`. It combines `chleba`'s `Breadchonk v3.0` dense `INT8` trunk with `danielcherubini`'s `EXPCALIB`-calibrated `u2` `gate_up` experts (`IQ2R-XL`) and `u3`/`u4` `ffn_down` experts (`IQ3R-S`) across 16 of 28 MoE layers (all entry `blk.5–16` and exit `blk.45–66` layers). On identical base weights, it lowered held-out perplexity by 0.33%, lifted `deep-eng-v1` from 97/100 to 100/100, and cut `deep-eng-v1` output tokens by 49.6% (1.82x faster wall time) with 4.0 GiB of RAM free and zero swap. Keep `mm-max-patches: 0` on 32 GB RAM because enabling the 3.11 GiB Pixtral vision tower on this 37.04 GiB build pushes 1.3 GiB into swap.
+- NemoChonk-Nano 95B (`Breadchonk v3.0 37G`, 37.04 GiB on disk, 33.93 GiB loaded text-only) is assembled locally on CPU for `$0` using `rad-convert --reuse`. It combines `chleba`'s `Breadchonk v3.0` dense `INT8` trunk with `danielcherubini`'s `EXPCALIB`-calibrated `u2` `gate_up` experts (`IQ2R-XL`) and `u3`/`u4` `ffn_down` experts (`IQ3R-S`) across 16 of 28 MoE layers (all entry `blk.5–16` and exit `blk.45–66` layers). On identical base weights, it lowered held-out perplexity by 0.33%, lifted `deep-eng-v1` from 97/100 to 100/100, and cut `deep-eng-v1` output tokens by 49.6% (1.82x faster wall time) with 4.0 GiB of RAM free and zero swap. With Wave 3 (`vision-tower-placement: disk` from PR `#1749` and `host-pool-mib: 21504`), the 3.11 GiB Pixtral vision tower now loads from NVMe on demand with `0 B` VRAM, `0 B` idle RAM, and `+0.0 MiB` swap (previously, RAM-resident vision pushed 1.3 GiB into swap).
 
 ## Agentic coding results against cloud models
 
@@ -71,9 +81,21 @@ Every local setup on 16 GB of VRAM and 32 GB of RAM comes with hard limits. The 
 - Rejected memory approach, plain RAM paging for dense Glimmer KV: dense attention reads every token at every step, so PCIe bandwidth caps decode below 15 tok/s.
 - Rejected Wave 3 experiments (documented in [patches/radiance-wave3/README.md](patches/radiance-wave3/README.md)): pre-mixer GPU SDMA expert prefetch (`p2-nemo-xp`, bit-exact but 33% slower from mixer host-sync stalls), TensorFold DFlash-2 on NemoChonk (`46.5` to `83.1 t/s` vs `95.4 t/s` MTP-3), Quest V2 L2-normalized unrotated scoring (`1/3` recall regression, replaced by Quest V2.1), and `RADIANCE_IQR_PREFILL_MALL=1` as global default (`-7.1%` 120K prefill, kept opt-in on `-1m` for `+220 MiB` VRAM).
 
+## Next steps and open improvements
+
+These seven follow-up items target the remaining hardware bottlenecks on 16 GB VRAM and 32 GB RAM. Each item will only merge if local RX 9070 XT A/B benchmarks prove a net gain with zero swap growth and zero PR `#1743` sure-position regressions.
+
+1. Unquantized teacher KLD reference: export top-256 logits on our four-domain out-of-distribution corpus from PyTorch or vLLM on one short MI300X run (about 20 minutes), convert those logits to Radiance `.kld` format, and score our quantized `.rad` weights against the unquantized teacher. This closes the gap that local `bf16`-KV KLD cannot measure, because stock Radiance does not ship `gfx942` GPU kernels.
+2. Glimmer `lm_head` `i8` to `IQR-6` (`TB=6`) check: `lm_head` currently uses roughly `1.01 GiB` of VRAM at `INT8`. Packing it to 6-bit rotated `IQR-6` with zero cloud cost (`rad-convert --reuse`) frees roughly `336 MiB` of VRAM (room for roughly `68K` more `i6r` tokens or `100K` more `i4r` tokens) and saves about `0.5` to `0.6 ms` per 15-node DFlash-2 verify pass, gated on KLD and `#1743` sure-position flips against `i8head`.
+3. NemoChonk `ffn_down_exps` promotion into freed RAM: PR `#1749` disk Vision and `host-pool-mib: 21504` leave roughly `4.6 GiB` of free host RAM. Promoting 4 to 8 additional middle MoE layers from `u2` to `u3`/`u4` via local `rad-convert --reuse` (on top of the 16/28 promoted layers in `Breadchonk 37G`) adds `1.5` to `2.5 GiB` while staying at `+0.0 MiB` swap.
+4. Asynchronous device-side NemoChonk expert prefetch: our `p2-nemo-xp` patch was bit-exact but ran 33% slower because copying router expert IDs back to the CPU stalled the mixer. Triggering PCIe expert prefetch from GPU memory through an asynchronous device-side ring without a host barrier can reclaim that PCIe overlap at 256K to 512K context.
+5. Glimmer `MALL` chunk-size sweep: `RADIANCE_IQR_PREFILL_MALL=1` currently uses ten 28 MB chunks, which frees `+220 MiB` of VRAM at a `-7.1%` cost on 120K prefill (`1,975` vs `2,125 t/s`). Sweeping 48 to 56 MB chunks (4 to 5 chunks inside the 64 MB Infinity Cache) can keep most of the VRAM gain while recovering near-`2,125 t/s` prefill speed.
+6. Glimmer `500K` to `750K` recall with per-layer Quest budgets: Quest V2.1 already lifts `730K` decode to `132.1 t/s` (`+45%`), and `128`-token pages scored `3/3` at `500K` where `64`-token pages scored `1/3`. Adding a per-layer top-k budget (higher `topk` on retrieval-heavy NoPE layers) and auto-enabling Quest only above `384K` tokens can preserve `3/3` recall at `350K` and lift `500K` to `730K` recall from one setting.
+7. Upstream engine watchlist: track Radiance PR `#1630` (`kv-dcp` dynamic context pruning) and Strata's public `GSQ-2.75` (`31.71 GiB`) release plus any HIP port of `NCX_IDX_I8=1` (`#11037`).
+
 ## How to reproduce
 
-1. Read [patches/README.md](patches/README.md) and apply `radiance-2.13.0-glimmer-turbo.patch` and `radiance-2.13.0-glimmer-rotkv.patch` on Radiance `v2.13.0`.
+1. Read [patches/README.md](patches/README.md) and apply `radiance-2.13.0-glimmer-turbo.patch`, `radiance-2.13.0-glimmer-rotkv.patch`, and `patches/radiance-wave3/radiance-2.13.0-wave3-full.patch` on Radiance `v2.13.0`.
 2. Build with `-DRAD_WITH_HIP=ON -DRAD_GPU_TARGETS=gfx1201 -DRAD_WITH_FFMPEG=ON`.
 3. Copy a starter configuration from `patches/recipes/` (`glimmer-radiance-655k-i6r.yaml`, `glimmer-radiance-976k-i4r.yaml`, `nemochonk-radiance-384k-fp8.yaml`, or `qwen4-radiance-307k.yaml`) and optionally wire them into `recipes/llama-swap.example.yaml`.
 4. Run `python3 -B deep-eng/deep_eng_bench.py --self-test` or `python3 -B deep-eng-v2/deep_eng_v2_bench.py --self-test` to confirm your local test environment, then run against your server.
