@@ -1324,24 +1324,10 @@ index fb10eb3..8b8dbdd 100644
      r.splits = r4d_prefill_splits(a, &r, G8_P_BQ, G8_P_TILE);
      if (r.splits == 1 &&
 diff --git a/libr4d/r4d_glimmer_quest.h b/libr4d/r4d_glimmer_quest.h
-index bb55c75..a5fee5c 100644
+index bb55c75..63e1bde 100644
 --- a/libr4d/r4d_glimmer_quest.h
 +++ b/libr4d/r4d_glimmer_quest.h
-@@ -362,6 +362,13 @@ __device__ __forceinline__ void quest_score_body(const R4DArgs& a, const R4DQues
- #pragma unroll
-             for (int j = 0; j < 4; ++j) qv[j] *= inv_sqrt128;
-         }
-+        {
-+            float qn = qv[0]*qv[0] + qv[1]*qv[1] + qv[2]*qv[2] + qv[3]*qv[3];
-+            for (int off = 16; off > 0; off >>= 1) qn += __shfl_xor(qn, off, 32);
-+            const float inv_qn = rsqrtf(qn + 1e-12f);
-+#pragma unroll
-+            for (int j = 0; j < 4; ++j) qv[j] *= inv_qn;
-+        }
-         for (int ip = 0; ip < np; ++ip) {
-             const uint8_t* bp = sB + ip * kBoundStride;
-             const uint32_t wmn = *(const uint32_t*)(bp + 4 * lane);
-@@ -574,7 +581,7 @@ std::vector<R4DQuestState*>& quest_states() {
+@@ -574,7 +574,7 @@ std::vector<R4DQuestState*>& quest_states() {
  static uint64_t g_quest_use = 0;
  
  struct R4DQuestEnv {
@@ -1350,7 +1336,7 @@ index bb55c75..a5fee5c 100644
  };
  
  R4DQuestEnv quest_env() {
-@@ -592,6 +599,8 @@ R4DQuestEnv quest_env() {
+@@ -592,6 +592,8 @@ R4DQuestEnv quest_env() {
      e.topk   = (int)std::max<long long>(0, std::min<long long>(tk, 1ll << 30));
      e.sink   = (int)std::max<long long>(0, std::min<long long>(sk, 1ll << 30));
      e.recent = (int)std::max<long long>(0, std::min<long long>(rc, 1ll << 30));
@@ -1359,7 +1345,7 @@ index bb55c75..a5fee5c 100644
      const char* f = std::getenv("RADIANCE_GLIMMER_QUEST_FORCE");
      e.force = (f && f[0] == '1' && f[1] == 0) ? 1 : 0;
      return e;
-@@ -706,8 +715,29 @@ static int quest_emit_score(RadStream stream, const R4DArgs& r, const R4DQuestCf
+@@ -706,8 +708,29 @@ static int quest_emit_score(RadStream stream, const R4DArgs& r, const R4DQuestCf
  /* Runs the refresh/score/select chain for this launch when Quest applies and fills r->sparse_*.
   * Returns true when the decode kernel must take the SPARSE=1 path; false leaves r untouched
   * (exact dense path). */
@@ -1389,7 +1375,7 @@ index bb55c75..a5fee5c 100644
      if (r->head_dim != 128 || r->block_size != 16 || r->kv_heads < 1 ||
          r->q_heads != 16 * r->kv_heads || r->window != 0 || r->causal == 0 ||
          r->causal_seq != nullptr || r->q_ld != 0 || r->kv_rep > 1)
-@@ -726,8 +756,9 @@ static bool r4d_glimmer_quest_prepare(R4DArgs* r, RadStream stream, int bits) {
+@@ -726,8 +749,9 @@ static bool r4d_glimmer_quest_prepare(R4DArgs* r, RadStream stream, int bits) {
      const int page_tok = page_tiles * kTile;
      const R4DQuestEnv ev = quest_env();
      if (ev.topk <= 0 || ev.topk < page_tok) return false;
