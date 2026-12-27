@@ -6,9 +6,10 @@
 #   - Rotated i6r SDSA Core KV (03-nemo-sdsa-rotkv-i6r-i4r.patch): unlocks 524,288 tokens in
 #     2.40 GiB native VRAM while beating FP8 on 4-domain OOD KLD (0.002700 vs 0.002850, 0/7,432
 #     #1743 sure-position overturns) and MTP-3 acceptance (59.29% vs 57.95%).
-#   - Disk-placed Pixtral Vision (PR #1749 by @rescbr): keeps the 3.11 GiB vision tower on NVMe
-#     (0 B VRAM, 0 B idle RAM), loads on demand for image requests (~2.78 s verified PNG), and
-#     releases RAM after the request completes. Requires -DRAD_WITH_FFMPEG=ON.
+#   - Disk-placed Pixtral Vision (PR #1749 by @rescbr) + auto-resize (PR #1790 by @ErikBAndersen):
+#     keeps the 3.11 GiB vision tower on NVMe (0 B VRAM, 0 B idle RAM), shrinks images larger than
+#     mm-max-patches: 4096 (such as 1280x800 browser screenshots) to fit one encoder pass instead
+#     of returning HTTP 400, and releases RAM after the request completes. Requires -DRAD_WITH_FFMPEG=ON.
 #   - host-pool-mib: 21504 leaves ~4.6 GiB MemAvailable so vision + 512K stays at +0.0 MiB swap.
 #
 # Measured on RX 9070 XT 16 GB + 32 GB DDR5 + Ryzen 5 7600X:

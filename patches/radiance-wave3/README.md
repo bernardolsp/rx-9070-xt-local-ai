@@ -9,7 +9,7 @@ Every patch below passed CPU unit tests, GPU `r4d_selftest` numerical oracle tes
 This stack builds directly on Radiance and 16 community pull requests from `StillDeadcode/radiance` on Codeberg (Codeberg requires an account to browse or clone). Credit goes to every author below:
 
 - `@StillDeadcode` and Radiance contributors: Radiance `v2.13.0` engine, `libr4d` RDNA4 backend, `museglimmer`, `mistrallarge5`, and PRs `#1566`, `#1573`, and `#1685`.
-- `@ErikBAndersen`: PRs `#1552`, `#1561`, `#1657` (windowed decode rows for Muse Glimmer sliding layers), `#1743` (`--kld-ref` sure-position overturn counts), `#1745` (Muse Glimmer 400+ tool-call HTTP 400 fix and 20x faster chat template rendering), `#1767` (Muse Glimmer tool-channel text fallback), `#1781` (Muse Glimmer cold-prefill checkpoints), and `#1782` (NemoChonk one-pass top-2048 SDSA selection).
+- `@ErikBAndersen`: PRs `#1552`, `#1561`, `#1657` (windowed decode rows for Muse Glimmer sliding layers), `#1743` (`--kld-ref` sure-position overturn counts), `#1745` (Muse Glimmer 400+ tool-call HTTP 400 fix and 20x faster chat template rendering), `#1767` (Muse Glimmer tool-channel text fallback), `#1781` (Muse Glimmer cold-prefill checkpoints), `#1782` (NemoChonk one-pass top-2048 SDSA selection), and `#1790` (Pixtral `pixtral_grid()` auto-resize so images larger than `mm-max-patches` shrink to fit instead of returning HTTP 400).
 - `@gostar`: PRs `#1796` (IQR activation scale prefetch and late single-buffer NT=4 prefetch), `#1798` (`kDmaBehindMax` raised from 2048 to 3584 to keep swap batches on the DMA queue), and `#1799` (port of TP4-Lab clamped SwiGLU fusion, paired chained `gemm_i8_kpar2_kernel`, and pack bounds guard), plus the `gostar77` Glimmer calibration dataset.
 - `@rescbr`: PR `#1749` (`--vision-tower-placement disk`, which loads vision encoders from NVMe on demand and frees 1.65 GiB of idle RAM on Glimmer and 3.11 GiB on NemoChonk).
 - `@demilenos`: PR `#1675` (Muse Glimmer fused attention gating and rotated `o_proj` quantization).
@@ -36,6 +36,7 @@ Apply [`radiance-2.13.0-wave3-full.patch`](radiance-2.13.0-wave3-full.patch) for
 | [`05a-glimmer-prefill-fp8-store.patch`](05a-glimmer-prefill-fp8-store.patch) | Fused `qkv_norm_rope_kv_store_i4r/i6r`, 2x FP8 E4M3 WMMA prefill legs (`RADIANCE_I4R_PREFILL_FP8=1`), and `shape_probe_ok` arena lending | `r4d_selftest` byte-identical store + `0 / 7,201` `#1743` sure flips vs `bf16` KV | Closes `!(glob && rot_kv)` bypass and combines with `max-num-batched-tokens: 1024` for `2,125.4 t/s` 120K cold prefill and `1,474.5 t/s` 350K prefill |
 | [`05b-glimmer-prefill-mall-28mb.patch`](05b-glimmer-prefill-mall-28mb.patch) | Opt-in MALL-resident 28 MB N-chunked `iqr_prefill_kernel` (`RADIANCE_IQR_PREFILL_MALL=1`) | `r4d_selftest --case gemm_iqr_tiled`: 12/12 shapes byte-identical | Shrinks Glimmer activation arena `598.6 -> 380.8 MiB` (`+220 MiB` VRAM returned to KV cache for full `786K` at `batch=1024`) |
 | [`06-glimmer-quest-v21-core.patch`](06-glimmer-quest-v21-core.patch) | Quest V2.1 page-level sparse global attention on Glimmer's 13 NoPE layers + `v.pos`/`v.vcrd` arena lending | `r4d_selftest`: 6/6 `i4r` + 6/6 `i6r` green (64/128-tok bounds, `+8K` swap, 131K needles, distractor head) | Lifts `730K` decode from `81 to 94 t/s` to `132.1 t/s` (`+45%`) with `0 B` VRAM overhead (pinned mapped GTT) and `0` HSA exceptions |
+| [`07-pr-1790-pixtral-resize.patch`](07-pr-1790-pixtral-resize.patch) | Upstream PR `#1790` by `@ErikBAndersen`: Pixtral `pixtral_grid()` auto-resize to fit `mm-max-patches` + refuse no-op pixel flags on Glimmer/Pixtral | `mistrallarge5_vision_test` (256 checks, 9 cases, 1 skipped) + `nemotron35_test` (29,261 checks, 31 cases), 0 failures | Fixes HTTP 400 on NemoChonk browser screenshots (`1280x800` shrinks to `1120x700` = `4,000` patches; `1568x1001` shrinks to `1092x700` = `3,900` patches) at `mm-max-patches: 4096` with `0 B` extra VRAM |
 
 ## Detailed breakdown of custom work
 
@@ -104,6 +105,7 @@ Start from a clean `StillDeadcode/radiance` `v2.13.0` (`fdf733d9`) checkout that
 
 ```sh
 git apply /path/to/patches/radiance-wave3/radiance-2.13.0-wave3-full.patch
+git apply /path/to/patches/radiance-wave3/07-pr-1790-pixtral-resize.patch
 
 # HIP Release build for RX 9070 XT (gfx1201) with Vision enabled:
 CC=cc CXX=clang++-21 cmake -S . -B build-hip -GNinja \

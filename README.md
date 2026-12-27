@@ -10,7 +10,7 @@ All measurements run on one desktop PC with an AMD Radeon RX 9070 XT 16 GB (`gfx
 
 ## Quick links
 
-- Recipes and kernel patches: [patches/README.md](patches/README.md) and [Radiance Wave 1 to Wave 3 patch breakdown](patches/radiance-wave3/README.md)
+- Recipes and kernel patches: [patches/README.md](patches/README.md), [Radiance Wave 1 to Wave 3 patch breakdown](patches/radiance-wave3/README.md), and [Radiance Wave 4 and ExLlamaV3 PR `#755` update](patches/radiance-wave4/README.md)
 - KV-cache KLD and PR `#1743` sure-position overturn analysis: [KLD-AND-KV-ANALYSIS.md](KLD-AND-KV-ANALYSIS.md)
 - Custom 16 GB VRAM + 32 GB RAM quants (how we built them + prebuilt Hugging Face `.rad` downloads): [patches/custom-quants/README.md](patches/custom-quants/README.md) · [`Coder393 Calib 16.7 GiB`](https://huggingface.co/eumesmobernas/Muse-Glimmer-1.5-30B-Coder393-IQ4R-S-V4-Calib-Radiance) · [`Breadchonk v3.0 37 GiB`](https://huggingface.co/eumesmobernas/Breadchonk-Nano-95B-v3-DownBoost-37G-Radiance)
 - One-page quick reference: [TLDR.md](TLDR.md)

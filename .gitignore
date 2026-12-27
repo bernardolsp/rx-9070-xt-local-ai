@@ -20,6 +20,8 @@
 !/patches/custom-quants/*
 !/patches/radiance-wave3/
 !/patches/radiance-wave3/*
+!/patches/radiance-wave4/
+!/patches/radiance-wave4/*
 !/verify.py
 !/results/
 !/results/overview.csv
