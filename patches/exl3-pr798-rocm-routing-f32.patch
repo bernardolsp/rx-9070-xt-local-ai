@@ -1,0 +1,518 @@
+From d8796dae7c0801f05a97169f6b802150733a8899 Mon Sep 17 00:00:00 2001
+From: Scorpoon <22363852+Scorpoon@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:10:00 +0000
+Subject: [PATCH 2/3] ROCm: PR #798 fast RDNA fp32 router GEMV
+ (EXL3_ROCM_ROUTING_F32)
+
+Port turboderp-org/exllamav3#798 (by Scorpoon) onto the recipe tree. Adds EXL3_ROCM_ROUTING_F32, typed routing_gemv_rdna kernels, WARPS/UNROLL4 routing_gemv_rows_f32_kernel and the fused ROCm warp max reduction/top-k. Rebased over the recipe vectorized routing_dot8_f32 kernel (keeping both the 16-byte dot8 path and the new UNROLL4 scalar path), preserved the fused DS3 routing kernel, and placed the env_vars.md entry next to EXL3_ROUTING_FAST above the gated-residual section.
+---
+ doc/env_vars.md                               |  10 ++
+ .../exllamav3_ext/rocm/routing_gemv_rdna.cuh  |  70 ++++++----
+ exllamav3/exllamav3_ext/routing.cu            | 126 ++++++++++++++----
+ .../kernels/routing/test_rocm_routing_f32.py  | 106 +++++++++++++++
+ 4 files changed, 261 insertions(+), 51 deletions(-)
+ create mode 100644 tests/kernels/routing/test_rocm_routing_f32.py
+
+diff --git a/doc/env_vars.md b/doc/env_vars.md
+index 658040ef..f4fc27a7 100644
+--- a/doc/env_vars.md
++++ b/doc/env_vars.md
+@@ -895,6 +895,16 @@ more than 64 rows with the fp16-to-fp32 tensor-core GEMM (`ext.hgemm`) followed
+ fixed-order scalar kernel, which is bit-identical to batch size 1. Set to `0` to use the scalar
+ kernel at every row count.
+ 
++### `EXL3_ROCM_ROUTING_F32` (ROCm; default: `1`)
++
++Fast RDNA fp32-logit router GEMV for decode and speculative-verify row counts (`R = 1..8`) in
++`routing_proj_f32` (`routing.cu`). At `R = 1` it uses the 16-byte-load LDS-staged
++`routing_gemv_rdna_w16_kernel` (`rocm/routing_gemv_rdna.cuh`); at `R = 2..8` it runs the
++4-warp/block, 4x-unrolled `routing_gemv_rows_f32_kernel` to saturate all CUs and hide memory
++latency. Both paths preserve the exact per-lane FMA order and warp reduction tree of the scalar
++baseline, so logits, expert selection, and weights are bit-identical. Set to `0` to fall back to
++the un-unrolled scalar `routing_gemv_f32_kernel` / `routing_gemv_rows_f32_kernel` path.
++
+ ### `EXL3_ROCM_GR_FIN_CPB` (default: auto)
+ 
+ Column quads per block of the gated-residual decode finalize kernel (`gr_finalize_decode_kernel`, 1 to 8 rows) on ROCm. Every block first rebuilds the low-rank activations of all rows from the dots workspace (rows x (rank + streams) floats) before it streams its slice of the up-projection, so with one column quad per block the 640 blocks of a 2560-wide model re-read about 23 MB of dots from L2 at 7 rows, against 6.5 MB of up-projection. With 2 or 4 quads per block (one group of four warps each) the activations are built once per block and shared, which divides those re-reads by 2 or 4. Each output column is still computed by the same arithmetic in the same order, so the output is bit-identical. Unset picks 2 up to 4 rows and 4 above on gfx1201 and keeps one quad per block on other devices (on gfx1200, an RX 9060 XT with Qwen4-35B-A3B, 2 or 4 quads per block made single-row decode about 5 % slower: 75.1 -> 71.2 tokens/s); `1` keeps one quad per block, `2` or `4` fixes the value on any device. CUDA keeps one quad per block.
+diff --git a/exllamav3/exllamav3_ext/rocm/routing_gemv_rdna.cuh b/exllamav3/exllamav3_ext/rocm/routing_gemv_rdna.cuh
+index fc7c1a48..f4b2ffaf 100644
+--- a/exllamav3/exllamav3_ext/rocm/routing_gemv_rdna.cuh
++++ b/exllamav3/exllamav3_ext/rocm/routing_gemv_rdna.cuh
+@@ -1,25 +1,35 @@
+ #pragma once
+ 
+-// RDNA router GEMV for m = 1..8 rows, taken by routing_gemv (routing.cu) on ROCm. Same arithmetic as
+-// routing_gemv_kernel (lane l owns the half2 columns j = l mod 32, accumulated in increasing j with the same
+-// two fmaf per column, then the same shfl_down tree), so the scores are bit-identical to it; what changes is
+-// the scheduling: several column loads in flight per lane, two-wave blocks spread over every CU, and, at
+-// m == 1, 16-byte weight loads staged through LDS. Rows m = 2..8 (speculative verify steps) read the weights
+-// once for all rows.
++// RDNA router GEMV for m = 1..8 rows, taken by routing_gemv and routing_proj_f32 (routing.cu) on ROCm.
++// Same arithmetic as routing_gemv_kernel / routing_gemv_f32_kernel (lane l owns the half2 columns
++// j = l mod 32, accumulated in increasing j with the same two fmaf per column, then the same
++// shfl_down tree), so the scores are bit-identical to it for both half and float outputs; what changes
++// is the scheduling: 16-byte weight loads staged through LDS at m == 1, several column loads in
++// flight per lane, and two-wave blocks spread over every CU.
+ 
+ #include <cuda_fp16.h>
++#include <type_traits>
+ #include "../util.cuh"
+ 
+ #define RG_WARPS 2
+ #define RG_U 16
+ 
+-template <int M>
++template <typename OutT>
++__device__ __forceinline__ OutT routing_store_val(float s)
++{
++    if constexpr (std::is_same_v<OutT, float>)
++        return s;
++    else
++        return __float2half_rn(s);
++}
++
++template <int M, typename OutT = half>
+ __global__ __launch_bounds__(RG_WARPS * 32)
+ void routing_gemv_rdna_kernel
+ (
+     const half* __restrict__ x,         // (m, k)
+     const half* __restrict__ gate_t,    // (E, k)
+-    half* __restrict__ scores,          // (m, E)
++    OutT* __restrict__ scores,          // (m, E)
+     const int k,
+     const int E,
+     const int m
+@@ -79,7 +89,7 @@ void routing_gemv_rdna_kernel
+         for (int offset = 16; offset > 0; offset >>= 1)
+             s += __shfl_down_sync(0xffffffffu, s, offset);
+         if (lane == 0)
+-            scores[(size_t) r * E + row] = __float2half_rn(s);
++            scores[(size_t) r * E + row] = routing_store_val<OutT>(s);
+     }
+ }
+ 
+@@ -173,13 +183,13 @@ __device__ __forceinline__ float routing_gemv_rdna_w16_row
+     return sum;
+ }
+ 
+-template <int U>
++template <int U, typename OutT = half>
+ __global__ __launch_bounds__(RGW_WARPS * 32)
+ void routing_gemv_rdna_w16_kernel
+ (
+     const half* __restrict__ x,         // (k)
+     const half* __restrict__ gate_t,    // (E, k)
+-    half* __restrict__ scores,          // (E)
++    OutT* __restrict__ scores,          // (E)
+     const int k,
+     const int E
+ )
+@@ -188,14 +198,13 @@ void routing_gemv_rdna_w16_kernel
+     const int row = blockIdx.x * RGW_WARPS + threadIdx.x / 32;
+     float sum = routing_gemv_rdna_w16_row<U>(x, gate_t, k, row, row < E, rg_sh);
+     if (row < E && threadIdx.x % 32 == 0)
+-        scores[row] = __float2half_rn(sum);
++        scores[row] = routing_store_val<OutT>(sum);
+ }
+ 
+ #define RGW_U 8
+ 
+-// Launches the router GEMV for hidden (m, k) against gate_t (E, k) into scores (m, E); false when the call is
+-// outside its bounds (nothing launched)
+-static inline bool routing_gemv_rdna_try(const at::Tensor& hidden, const at::Tensor& gate_t, at::Tensor& scores, cudaStream_t stream)
++template <typename OutT>
++static inline bool routing_gemv_rdna_try_typed(const at::Tensor& hidden, const at::Tensor& gate_t, at::Tensor& scores, cudaStream_t stream)
+ {
+     const int k = (int) hidden.size(-1);
+     const int E = (int) scores.size(-1);
+@@ -205,18 +214,31 @@ static inline bool routing_gemv_rdna_try(const at::Tensor& hidden, const at::Ten
+ 
+     const half* xp = (const half*) hidden.data_ptr();
+     const half* wp = (const half*) gate_t.data_ptr();
+-    half* sp = (half*) scores.data_ptr();
+-    const size_t smem_w = (size_t) (k / 2 + RGW_WARPS * RGW_U * 128) * 4;
+-    if (m == 1 && !(k & 7) && !(((uintptr_t) xp | (uintptr_t) wp) & 15) && smem_w <= 48 * 1024)
++    OutT* sp = (OutT*) scores.data_ptr();
++    const bool w16_aligned = !(k & 7) && !(((uintptr_t) wp) & 15);
++    if (m == 1 && w16_aligned && !(((uintptr_t) xp) & 15))
+     {
+-        routing_gemv_rdna_w16_kernel<RGW_U><<<CEIL_DIVIDE(E, RGW_WARPS), RGW_WARPS * 32, smem_w, stream>>>(xp, wp, sp, k, E);
+-        return true;
++        const size_t smem_w = (size_t) (k / 2 + RGW_WARPS * RGW_U * 128) * 4;
++        if (smem_w <= 48 * 1024)
++        {
++            routing_gemv_rdna_w16_kernel<RGW_U, OutT><<<CEIL_DIVIDE(E, RGW_WARPS), RGW_WARPS * 32, smem_w, stream>>>(xp, wp, sp, k, E);
++            return true;
++        }
+     }
+     const dim3 grid(CEIL_DIVIDE(E, RG_WARPS));
+     const dim3 block(RG_WARPS * 32);
+-    if (m == 1)      routing_gemv_rdna_kernel<1><<<grid, block, 0, stream>>>(xp, wp, sp, k, E, m);
+-    else if (m <= 2) routing_gemv_rdna_kernel<2><<<grid, block, 0, stream>>>(xp, wp, sp, k, E, m);
+-    else if (m <= 4) routing_gemv_rdna_kernel<4><<<grid, block, 0, stream>>>(xp, wp, sp, k, E, m);
+-    else             routing_gemv_rdna_kernel<8><<<grid, block, 0, stream>>>(xp, wp, sp, k, E, m);
++    if (m == 1)      routing_gemv_rdna_kernel<1, OutT><<<grid, block, 0, stream>>>(xp, wp, sp, k, E, m);
++    else if (m <= 2) routing_gemv_rdna_kernel<2, OutT><<<grid, block, 0, stream>>>(xp, wp, sp, k, E, m);
++    else if (m <= 4) routing_gemv_rdna_kernel<4, OutT><<<grid, block, 0, stream>>>(xp, wp, sp, k, E, m);
++    else             routing_gemv_rdna_kernel<8, OutT><<<grid, block, 0, stream>>>(xp, wp, sp, k, E, m);
+     return true;
+ }
++
++// Launches the router GEMV for hidden (m, k) against gate_t (E, k) into scores (m, E) (half or float);
++// returns false when the call is outside its bounds (nothing launched)
++static inline bool routing_gemv_rdna_try(const at::Tensor& hidden, const at::Tensor& gate_t, at::Tensor& scores, cudaStream_t stream)
++{
++    if (scores.scalar_type() == at::kFloat)
++        return routing_gemv_rdna_try_typed<float>(hidden, gate_t, scores, stream);
++    return routing_gemv_rdna_try_typed<half>(hidden, gate_t, scores, stream);
++}
+diff --git a/exllamav3/exllamav3_ext/routing.cu b/exllamav3/exllamav3_ext/routing.cu
+index 57d265d7..ce71afef 100644
+--- a/exllamav3/exllamav3_ext/routing.cu
++++ b/exllamav3/exllamav3_ext/routing.cu
+@@ -46,6 +46,7 @@ float routing_act(float xf)
+ }
+ 
+ 
++template <bool HAS_PAYLOAD = true>
+ __device__ __forceinline__
+ void warp_reduce_best_f32(float& key, float& payload, int& idx)
+ {
+@@ -57,37 +58,59 @@ void warp_reduce_best_f32(float& key, float& payload, int& idx)
+         unsigned int m = __reduce_max_sync(0xffffffffu, ku);
+         int src = __ffs(__ballot_sync(0xffffffffu, ku == m)) - 1;
+         key = __shfl_sync(0xffffffffu, key, src);
+-        payload = __shfl_sync(0xffffffffu, payload, src);
++        if constexpr (HAS_PAYLOAD)
++            payload = __shfl_sync(0xffffffffu, payload, src);
++        else
++            payload = key;
++        idx = __shfl_sync(0xffffffffu, idx, src);
++    #elif defined(USE_ROCM)
++        // Float max butterfly (5 shuffles) + ballot/ffs to pick the lowest tied lane (6-7 shuffles
++        // total instead of 18, bit-identical tie-breaking to the down-reduction tree)
++        float m = key;
++        #pragma unroll
++        for (int offset = 16; offset > 0; offset >>= 1)
++            m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, offset));
++        unsigned int holders = __ballot_sync(0xffffffffu, key == m);
++        int src = holders ? (__ffs(holders) - 1) : 0;
++        key = m;
++        if constexpr (HAS_PAYLOAD)
++            payload = __shfl_sync(0xffffffffu, payload, src);
++        else
++            payload = m;
+         idx = __shfl_sync(0xffffffffu, idx, src);
+     #else
+         #pragma unroll
+         for (int offset = 16; offset > 0; offset >>= 1)
+         {
+             float other_key = __shfl_down_sync(0xffffffffu, key, offset);
+-            float other_payload = __shfl_down_sync(0xffffffffu, payload, offset);
++            float other_payload = HAS_PAYLOAD ? __shfl_down_sync(0xffffffffu, payload, offset) : other_key;
+             int other_idx = __shfl_down_sync(0xffffffffu, idx, offset);
+             if (other_key > key)
+             {
+                 key = other_key;
+-                payload = other_payload;
++                if constexpr (HAS_PAYLOAD) payload = other_payload;
+                 idx = other_idx;
+             }
+         }
+ 
+         key = __shfl_sync(0xffffffffu, key, 0);
+-        payload = __shfl_sync(0xffffffffu, payload, 0);
++        if constexpr (HAS_PAYLOAD)
++            payload = __shfl_sync(0xffffffffu, payload, 0);
++        else
++            payload = key;
+         idx = __shfl_sync(0xffffffffu, idx, 0);
+     #endif
+ }
+ 
+ 
+-// Top-K selection by one warp over num_candidates (<= MAX_NUM_EXPERTS) keys in shared memory.
+-// Each lane keeps its strided share of the keys in registers (at most MAX_NUM_EXPERTS / 32),
++// Top-K selection by one warp over num_candidates (<= MAXC * 32) keys in shared memory.
++// Each lane keeps its strided share of the keys in registers (at most MAXC),
+ // every round picks the lane-local best, the warp reduces the round's winner and the owning
+ // lane retires it. Lane k ends up holding the round-k winner (payload, position). Ties: lowest
+ // position within a lane, lowest lane across the warp. One pass of K rounds replaces the
+ // per-warp pre-selection plus multi-warp merge stages: each stage cost K block-wide rounds, and
+ // for K > 16 a stage that keeps K of every 32 candidates could not shrink the field at all
++template <int MAXC = MAX_NUM_EXPERTS / 32, bool HAS_PAYLOAD = true>
+ __device__ __forceinline__
+ void warp_topk_shared
+ (
+@@ -99,7 +122,6 @@ void warp_topk_shared
+     int& out_idx
+ )
+ {
+-    constexpr int MAXC = MAX_NUM_EXPERTS / 32;
+     int lane_id = threadIdx.x % 32;
+     float ck[MAXC];
+     #pragma unroll
+@@ -118,9 +140,9 @@ void warp_topk_shared
+         for (int j = 0; j < MAXC; ++j)
+             if (ck[j] > best_key) { best_key = ck[j]; best_j = j; }
+         int my_pos = best_j >= 0 ? lane_id + 32 * best_j : -1;
+-        float best_payload = my_pos >= 0 ? (sh_payload ? sh_payload[my_pos] : best_key) : 0.0f;
++        float best_payload = (HAS_PAYLOAD && my_pos >= 0 && sh_payload) ? sh_payload[my_pos] : best_key;
+         int best_idx = my_pos;
+-        warp_reduce_best_f32(best_key, best_payload, best_idx);
++        warp_reduce_best_f32<HAS_PAYLOAD>(best_key, best_payload, best_idx);
+         if (my_pos >= 0 && my_pos == best_idx)
+         {
+             // Retire the winner (unrolled select: no dynamic register indexing)
+@@ -697,7 +719,12 @@ __global__ void routing_std_topk_kernel
+     {
+         float e;
+         int out_idx;
+-        warp_topk_shared(sh_key, nullptr, num_experts, K, e, out_idx);
++        if (num_experts <= 128)
++            warp_topk_shared<4, false>(sh_key, nullptr, num_experts, K, e, out_idx);
++        else if (num_experts <= 256)
++            warp_topk_shared<8, false>(sh_key, nullptr, num_experts, K, e, out_idx);
++        else
++            warp_topk_shared<MAX_NUM_EXPERTS / 32, false>(sh_key, nullptr, num_experts, K, e, out_idx);
+         e = lane_id < K ? exp_det(e - max_logit) : 0.0f;
+         float sum = warp_reduce_sum_first_k(e, K) + 1e-20f;
+         e /= sum;
+@@ -1015,6 +1042,7 @@ void routing_gemv_f32_kernel
+ 
+ 
+ #define RGEMV_ROWS_MAX 8
++#define RGEMV_ROWS_RDNA_WARPS 4
+ 
+ #if defined(USE_ROCM)
+ // Single-row / small-batch DS3 routing with one expert group (n_group == topk_group == 1, NemoChonk) on ROCm:
+@@ -1266,8 +1294,8 @@ void routing_gemm_f32_kernel
+ // tree, bit-identical to routing_gemv_f32_kernel and routing_gemm_f32_kernel. routing_gemm_f32_kernel's
+ // 16-expert warps leave a 256-expert router at 16 blocks; this one launches E / RGEMV_WARPS
+ 
+-template <int RT>
+-__global__ __launch_bounds__(RGEMV_WARPS * 32)
++template <int RT, int WARPS, bool UNROLL4>
++__global__ __launch_bounds__(WARPS * 32)
+ void routing_gemv_rows_f32_kernel
+ (
+     const half* __restrict__ x,         // (RT, k)
+@@ -1279,7 +1307,7 @@ void routing_gemv_rows_f32_kernel
+ {
+     int warp = threadIdx.x / 32;
+     int lane = threadIdx.x % 32;
+-    int row = blockIdx.x * RGEMV_WARPS + warp;
++    int row = blockIdx.x * WARPS + warp;
+     if (row >= E) return;
+ 
+     float sum[RT];
+@@ -1319,13 +1347,43 @@ void routing_gemv_rows_f32_kernel
+         const half2* x2 = (const half2*) x;
+         const int k2 = k / 2;
+ 
+-        for (int j = lane; j < k2; j += 32)
++        int j = lane;
++        if constexpr (UNROLL4)
++        {
++            for (; j + 32 * 3 < k2; j += 32 * 4)
++            {
++                half2 w0 = w2[j];
++                half2 w1 = w2[j + 32];
++                half2 w2v = w2[j + 64];
++                half2 w3 = w2[j + 96];
++                float2 wf0 = __half22float2(w0);
++                float2 wf1 = __half22float2(w1);
++                float2 wf2 = __half22float2(w2v);
++                float2 wf3 = __half22float2(w3);
++                #pragma unroll
++                for (int i = 0; i < RT; ++i)
++                {
++                    const half2* xr = x2 + (size_t) i * k2 + j;
++                    float2 xf0 = __half22float2(xr[0]);
++                    float2 xf1 = __half22float2(xr[32]);
++                    float2 xf2 = __half22float2(xr[64]);
++                    float2 xf3 = __half22float2(xr[96]);
++                    float s = sum[i];
++                    s = fmaf(xf0.x, wf0.x, s); s = fmaf(xf0.y, wf0.y, s);
++                    s = fmaf(xf1.x, wf1.x, s); s = fmaf(xf1.y, wf1.y, s);
++                    s = fmaf(xf2.x, wf2.x, s); s = fmaf(xf2.y, wf2.y, s);
++                    s = fmaf(xf3.x, wf3.x, s); s = fmaf(xf3.y, wf3.y, s);
++                    sum[i] = s;
++                }
++            }
++        }
++        for (; j < k2; j += 32)
+         {
+             float2 wf = __half22float2(w2[j]);
+             #pragma unroll
+             for (int i = 0; i < RT; ++i)
+             {
+-                float2 xf = __half22float2(x2[i * k2 + j]);
++                float2 xf = __half22float2(x2[(size_t) i * k2 + j]);
+                 sum[i] = fmaf(xf.x, wf.x, sum[i]);
+                 sum[i] = fmaf(xf.y, wf.y, sum[i]);
+             }
+@@ -1379,6 +1437,16 @@ static void routing_proj_f32
+     cuda_check(cudaPeekAtLastError());
+     return;
+ #else
++    static const bool rdna_f32 = []()
++    {
++        const char* e = std::getenv("EXL3_ROCM_ROUTING_F32");
++        return !e || e[0] != '0';
++    }();
++    if (rdna_f32 && R == 1 && routing_gemv_rdna_try(hidden, gate_t, scores, stream))
++    {
++        cuda_check(cudaPeekAtLastError());
++        return;
++    }
+     if (R == 1)
+     {
+         routing_gemv_f32_kernel<<<CEIL_DIVIDE(E, RGEMV_WARPS), RGEMV_WARPS * 32, 0, stream>>>
+@@ -1392,18 +1460,22 @@ static void routing_proj_f32
+     else if (R <= RGEMV_ROWS_MAX)
+     {
+         #define RGR_ARGS (const half*) hidden.data_ptr(), (const half*) gate_t.data_ptr(), (float*) scores.data_ptr(), k, E
+-        dim3 grid(CEIL_DIVIDE(E, RGEMV_WARPS));
+-        dim3 block(RGEMV_WARPS * 32);
+-        switch (R)
+-        {
+-            case 2: routing_gemv_rows_f32_kernel<2><<<grid, block, 0, stream>>>(RGR_ARGS); break;
+-            case 3: routing_gemv_rows_f32_kernel<3><<<grid, block, 0, stream>>>(RGR_ARGS); break;
+-            case 4: routing_gemv_rows_f32_kernel<4><<<grid, block, 0, stream>>>(RGR_ARGS); break;
+-            case 5: routing_gemv_rows_f32_kernel<5><<<grid, block, 0, stream>>>(RGR_ARGS); break;
+-            case 6: routing_gemv_rows_f32_kernel<6><<<grid, block, 0, stream>>>(RGR_ARGS); break;
+-            case 7: routing_gemv_rows_f32_kernel<7><<<grid, block, 0, stream>>>(RGR_ARGS); break;
+-            default: routing_gemv_rows_f32_kernel<8><<<grid, block, 0, stream>>>(RGR_ARGS); break;
+-        }
++        #define LAUNCH_RGR(W_, U4_) do { \
++            dim3 grid(CEIL_DIVIDE(E, W_)); \
++            dim3 block((W_) * 32); \
++            switch (R) { \
++                case 2: routing_gemv_rows_f32_kernel<2, W_, U4_><<<grid, block, 0, stream>>>(RGR_ARGS); break; \
++                case 3: routing_gemv_rows_f32_kernel<3, W_, U4_><<<grid, block, 0, stream>>>(RGR_ARGS); break; \
++                case 4: routing_gemv_rows_f32_kernel<4, W_, U4_><<<grid, block, 0, stream>>>(RGR_ARGS); break; \
++                case 5: routing_gemv_rows_f32_kernel<5, W_, U4_><<<grid, block, 0, stream>>>(RGR_ARGS); break; \
++                case 6: routing_gemv_rows_f32_kernel<6, W_, U4_><<<grid, block, 0, stream>>>(RGR_ARGS); break; \
++                case 7: routing_gemv_rows_f32_kernel<7, W_, U4_><<<grid, block, 0, stream>>>(RGR_ARGS); break; \
++                default: routing_gemv_rows_f32_kernel<8, W_, U4_><<<grid, block, 0, stream>>>(RGR_ARGS); break; \
++            } \
++        } while (0)
++        if (rdna_f32) LAUNCH_RGR(RGEMV_ROWS_RDNA_WARPS, true);
++        else          LAUNCH_RGR(RGEMV_WARPS, false);
++        #undef LAUNCH_RGR
+         #undef RGR_ARGS
+     }
+     else
+diff --git a/tests/kernels/routing/test_rocm_routing_f32.py b/tests/kernels/routing/test_rocm_routing_f32.py
+new file mode 100644
+index 00000000..23d9a715
+--- /dev/null
++++ b/tests/kernels/routing/test_rocm_routing_f32.py
+@@ -0,0 +1,106 @@
++"""
++Tests for ROCm RDNA fp32-logit router GEMV (EXL3_ROCM_ROUTING_F32) and warp_reduce_best_f32
++tie-breaking across chunk sizes (MAXC = 4, 8, 16) in routing_std_topk_kernel.
++"""
++import os
++import subprocess
++import sys
++import pytest
++import torch
++import exllamav3
++from exllamav3.ext import exllamav3_ext as ext
++
++SHAPES = [
++    (2560, 256, 10),
++    (2048, 256, 8),
++    (2560, 512, 10),
++    (1040, 128, 6),
++    (256, 30, 8),
++]
++
++
++@torch.inference_mode()
++@pytest.mark.parametrize("hdim, E, K", SHAPES)
++def test_routing_f32_decode_row_parity(device, hdim, E, K):
++    """R = 1..8 fp32 projections are bit-identical to R = 1 and accurate to fp32 FMA tolerance."""
++    g = torch.Generator().manual_seed(hdim * 13 + E)
++    gate_t = (torch.randn((E, hdim), generator = g) * hdim ** -0.5).half().to(device)
++    x = torch.randn((8, hdim), generator = g).half().to(device)
++
++    single = torch.empty((8, E), dtype = torch.float, device = device)
++    for r in range(8):
++        ext.routing_gemv_f32(x[r], gate_t, single[r])
++
++    ref = x.double() @ gate_t.double().T
++    scale = x.double().norm(dim = 1, keepdim = True) * gate_t.double().norm(dim = 1)
++    assert ((single.double() - ref).abs() <= 2 ** -20 * scale + 1e-7).all()
++
++    for R in range(2, 9):
++        scores = torch.full((R, E), -7.0, dtype = torch.float, device = device)
++        ext.routing_gemv_f32(x[:R].contiguous(), gate_t, scores)
++        assert torch.equal(scores, single[:R]), f"hdim={hdim} E={E} R={R}: multi-row differs from R=1"
++
++
++@torch.inference_mode()
++@pytest.mark.parametrize("E, K", [(64, 8), (128, 8), (256, 10), (512, 10)])
++def test_routing_std_topk_tie_breaking(device, E, K):
++    """Exact-tie logits must deterministically pick the lowest expert indices across every MAXC tier."""
++    R = 5
++    # Create exact ties across lanes and across 32-lane chunks
++    logits = torch.full((R, E), -1.0, dtype = torch.float, device = device)
++    tied_experts = [1, 33, 65, 3, 35, 0, 32, 64, 7, 39][:K + 2]
++    tied_experts = [e for e in tied_experts if e < E]
++    for r in range(R):
++        for e in tied_experts:
++            logits[r, e] = 2.5
++    sel = torch.empty((R, K), dtype = torch.long, device = device)
++    w = torch.empty((R, K), dtype = torch.half, device = device)
++    ext.routing_std_logits(logits, sel, w, None, True, None)
++
++    # Contract of warp_topk_shared: lowest lane (e % 32) across the warp, then lowest chunk (e // 32) within a lane
++    expected = sorted(tied_experts, key = lambda e: (e % 32, e // 32))[:K]
++    for r in range(R):
++        assert sel[r].tolist()[:len(expected)] == expected, f"E={E} K={K} r={r}: got {sel[r].tolist()}"
++
++
++@pytest.mark.rocm_only
++@torch.inference_mode()
++def test_rocm_routing_f32_env_toggle_bit_identical(device):
++    """EXL3_ROCM_ROUTING_F32=1 and EXL3_ROCM_ROUTING_F32=0 must produce bit-identical scores, indices, and weights."""
++    script = """
++import sys, torch
++sys.path.insert(0, sys.argv[2])
++from exllamav3.ext import exllamav3_ext as ext
++dev = "cuda:0"
++results = {}
++for hdim, E, K in [(2560, 256, 10), (2048, 256, 8), (2560, 512, 10), (1040, 128, 6)]:
++    g = torch.Generator().manual_seed(hdim + E)
++    gate_t = (torch.randn((E, hdim), generator = g) * hdim ** -0.5).half().to(dev)
++    gate = gate_t.T.contiguous()
++    x = torch.randn((8, hdim), generator = g).half().to(dev)
++    for R in (1, 2, 3, 5, 7, 8):
++        sc = torch.empty((R, E), dtype = torch.float, device = dev)
++        sel = torch.empty((R, K), dtype = torch.long, device = dev)
++        wt = torch.empty((R, K), dtype = torch.half, device = dev)
++        ext.routing_std(x[:R].contiguous(), gate, sc, sel, wt, None, gate_t, None, None, None)
++        results[(hdim, E, K, R)] = (sc.cpu(), sel.cpu(), wt.cpu())
++torch.save(results, sys.argv[1])
++"""
++    import tempfile
++    pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(exllamav3.__file__)))
++    with tempfile.TemporaryDirectory() as td:
++        p0 = os.path.join(td, "r0.pt")
++        p1 = os.path.join(td, "r1.pt")
++        for val, path in (("0", p0), ("1", p1)):
++            env = os.environ.copy()
++            env["EXL3_ROCM_ROUTING_F32"] = val
++            subprocess.run([sys.executable, "-c", script, path, pkg_root], env = env, check = True)
++        r0 = torch.load(p0, weights_only = True)
++        r1 = torch.load(p1, weights_only = True)
++        assert r0.keys() == r1.keys()
++        for key in r0:
++            sc0, ix0, wt0 = r0[key]
++            sc1, ix1, wt1 = r1[key]
++            assert torch.equal(sc0, sc1), f"{key}: scores differ (max={(sc0 - sc1).abs().max().item()})"
++            assert torch.equal(ix0, ix1), f"{key}: selected indices differ"
++            assert torch.equal(wt0, wt1), f"{key}: weights differ"

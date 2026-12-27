@@ -131,6 +131,174 @@ index 95db290..16aa2f2 100644
          opt_str_enum("--checkpoint-policy", "NAME",
                  "which snapshots a session retains: geometric-backoff (default), tip-only, keep-all",
                  &Config::checkpoint_policy, { "geometric-backoff", "tip-only", "keep-all" },
+diff --git a/core/device/aql.cpp b/core/device/aql.cpp
+index 4e237d8..6b21a21 100644
+--- a/core/device/aql.cpp
++++ b/core/device/aql.cpp
+@@ -251,6 +251,7 @@ struct Dev {
+     uint32_t    kfd_id = 0;             /* the driver's gpu_id: its sysfs and ioctls name it so */
+     int         process_vram_fd = -1;   /* passive KFD counter, held for the backend's lifetime */
+     uint32_t    n_cu = 0;               /* compute unit count (HSA_AMD_AGENT_INFO_COMPUTE_UNIT_COUNT) */
++    int         cp_queues = 0;          /* hardware compute HQDs (KFD topology `num_cp_queues`) */
+     bool        host_kargs = false;     /* no large BAR: the argument ring lives in host memory */
+     /* The card's host data path flush register (HSA_AMD_AGENT_INFO_HDP_FLUSH), where the host
+      * writes arguments into VRAM; see host_writes_out. */
+@@ -355,6 +356,24 @@ int vram_host_writable(uint32_t gpu_id) {
+     return banks == 0 ? -1 : priv ? 0 : 1;
+ }
+ 
++/* Hardware compute queue slots (HQDs) on card `gpu_id` from KFD topology (`num_cp_queues`), or 0
++ * when unreadable. Opening more compute queues than this forces MES to time-slice them. */
++int topo_cp_queues(uint32_t gpu_id) {
++    const int n = gpu_id ? topo_node(gpu_id) : -1;
++    if (n < 0) return 0;
++    char path[96];
++    std::snprintf(path, sizeof path, "/sys/class/kfd/kfd/topology/nodes/%d/properties", n);
++    FILE* f = std::fopen(path, "r");
++    if (!f) return 0;
++    char key[128];
++    unsigned long long v = 0;
++    int queues = 0;
++    while (std::fscanf(f, "%127s %llu", key, &v) == 2)
++        if (!std::strcmp(key, "num_cp_queues")) { queues = (int)v; break; }
++    std::fclose(f);
++    return queues > 0 ? queues : 0;
++}
++
+ hsa_status_t collect_gpu(hsa_agent_t a, void* data) {
+     hsa_device_type_t t;
+     if (hsa_agent_get_info(a, HSA_AGENT_INFO_DEVICE, &t) != HSA_STATUS_SUCCESS) return HSA_STATUS_SUCCESS;
+@@ -466,6 +485,7 @@ bool init_devices() {
+             return false;
+         }
+         Dev& dev = g.dev[(size_t)i];
++        dev.cp_queues = dev.kfd_id ? topo_cp_queues(dev.kfd_id) : 0;
+         if (host_pid && dev.kfd_id) {
+             char path[128];
+             std::snprintf(path, sizeof path, "/sys/class/kfd/kfd/proc/%ld/vram_%u",
+@@ -717,6 +737,11 @@ struct Stream {
+     uint64_t        epoch = 0;                /* host epoch at the last system acquire */
+     hsa_signal_t    ride{};                   /* rad_ride: the next dispatch's completion signal */
+     uint8_t         link_hold = 0;            /* rad_link_hold: 0=none, 1=owns card gate, 2=shared/secondary */
++    /* Creation parity on the card (0 or 1): MES assigns consecutive compute queues across CP pipes
++     * in order, and hsa_amd_queue_set_priority does not migrate an existing queue between pipes.
++     * Matching high_priority != 0 (lane 1) to parity 1 and normal streams (lane 0) to parity 0
++     * keeps dual-lane queues on separate CP pipes instead of colliding on one pipe. */
++    uint8_t         pipe_hint = 0;
+     bool            agent_only = false;       /* rad_xp_stream_create: never a system-scope acquire */
+     bool            high = false;             /* created or last reused at high priority */
+     bool            profiler = false;         /* HSA CP profiling enabled on `q` */
+@@ -798,6 +823,7 @@ uint32_t                  g_queue_gen[kMaxQueues];
+  * the second lane being nearly idle in decode there. */
+ std::mutex                g_spare_mu;
+ std::vector<Stream*>      g_spare[kMaxDevices];
++std::atomic<uint32_t>     g_queue_seq[kMaxDevices];
+ 
+ /* The queue an id names, or null once it is destroyed. The slot's id is stored before its queue
+  * (release), so a queue read here that belongs to a later generation is seen with that
+@@ -2216,9 +2242,17 @@ int a_stream_create(RadStream* out, int high_priority) {
+     if (ord < kMaxDevices) {
+         Stream* r = nullptr;
+         {
++            const uint8_t want_pipe = high_priority ? 1u : 0u;
+             std::lock_guard<std::mutex> lk(g_spare_mu);
+             auto& v = g_spare[ord];
+-            if (!v.empty()) { r = v.front(); v.erase(v.begin()); }
++            if (!v.empty()) {
++                size_t pick = 0;
++                for (size_t i = 0; i < v.size(); ++i) {
++                    if (v[i]->pipe_hint == want_pipe) { pick = i; break; }
++                }
++                r = v[pick];
++                v.erase(v.begin() + (long)pick);
++            }
+         }
+         if (r) {
+             while (r->drain_refs.load(std::memory_order_acquire) > 0)
+@@ -2317,6 +2351,8 @@ int a_stream_create(RadStream* out, int high_priority) {
+         device_set_error("rad_stream_create: hsa_queue_create failed on device %d", ord);
+         return RAD_E_DEVICE;
+     }
++    if (ord < kMaxDevices)
++        s->pipe_hint = (uint8_t)(g_queue_seq[ord].fetch_add(1, std::memory_order_relaxed) & 1u);
+     s->mask = s->q->size - 1;
+     /* The queue may arrive with packets in it: a tool that intercepts queue creation can submit
+      * its own first (rocprofv3 counter collection and thread trace put a PM4 packet at index 0).
+@@ -2437,6 +2473,11 @@ void a_stream_counts(int ord, int* open, int* idle) {
+     if (idle) *idle = k;
+ }
+ 
++int a_cp_queues(int ord) {
++    if (ord < 0 || ord >= (int)G().dev.size()) return 0;
++    return G().dev[(size_t)ord].cp_queues;
++}
++
+ /* Card `ord`'s kept queues destroyed until `keep` are left, the number destroyed. A queue takes
+  * about 41 MiB of the card (its context save area, mostly), and the kept ones are what a model
+  * that needs nearly all of a card is short of.
+@@ -2467,11 +2508,17 @@ int a_stream_trim(int ord, int keep) {
+         }
+         left = g_spare[ord].size();
+         auto& v = g_spare[ord];
++        size_t parity_cnt[2] = { 0, 0 };
++        for (const Stream* s : v) ++parity_cnt[s->pipe_hint & 1u];
++        const bool keep_both_pipes = keep >= 2 && parity_cnt[0] > 0 && parity_cnt[1] > 0;
+         for (size_t i = v.size(); i > 0 && left > (size_t)std::max(keep, 0); --i) {
+             Stream* cand = v[i - 1];
+             if (cand->drain_refs.load(std::memory_order_acquire) > 0) continue;
++            const uint8_t p = cand->pipe_hint & 1u;
++            if (keep_both_pipes && parity_cnt[p] <= 1) continue;
+             go.push_back(cand);
+             v.erase(v.begin() + (long)(i - 1));
++            --parity_cnt[p];
+             --left;
+         }
+     }
+@@ -6196,6 +6243,7 @@ const DeviceBackend* aql_backend_if_present(void) {
+         g_aql.props = a_props;
+         g_aql.vmem_trim = a_vmem_trim;
+         g_aql.stream_counts = a_stream_counts;
++        g_aql.cp_queues = a_cp_queues;
+         g_aql.stream_trim = a_stream_trim;
+         g_aql.trim_idle = a_trim_idle;
+         g_aql.process_vram = a_process_vram;
+diff --git a/core/device/device.h b/core/device/device.h
+index 39c7358..90e5d4b 100644
+--- a/core/device/device.h
++++ b/core/device/device.h
+@@ -479,6 +479,8 @@ struct DeviceBackend {
+     bool    (*trim_idle)(int device);
+     /* Like vram_used, but only this process's allocations. Null without a process counter. */
+     int     (*process_vram)(int device, int64_t* out);
++    /* Hardware compute queue slots (HQDs) on card `device` (`num_cp_queues`), or 0 when unknown. */
++    int     (*cp_queues)(int device);
+ };
+ 
+ 
+@@ -832,6 +834,8 @@ int64_t dev_vmem_trim(int device);
+ /* The hardware queues card `device` has open, and how many of them are kept for its next streams
+  * (0 and 0 on a backend that keeps none). */
+ void    dev_stream_counts(int device, int* open, int* idle);
++/* Hardware compute queue slots (HQDs) on card `device`, or 0 when the backend does not report it. */
++int     dev_cp_queues(int device);
+ /* Card `device`'s kept queues destroyed until `keep` are left: the number destroyed, about 41 MiB
+  * of the card each. Nothing is destroyed while any queue of the card holds a packet, and the
+  * caller sees to it that nothing is launched on the card during the call: destroying a queue
+diff --git a/core/device/dispatch.cpp b/core/device/dispatch.cpp
+index 30cdf2c..fd49e5b 100644
+--- a/core/device/dispatch.cpp
++++ b/core/device/dispatch.cpp
+@@ -613,6 +613,10 @@ void dev_stream_counts(int device, int* open, int* idle) {
+     if (dev()->stream_counts) dev()->stream_counts(device, open, idle);
+ }
+ 
++int dev_cp_queues(int device) {
++    return dev()->cp_queues ? dev()->cp_queues(device) : 0;
++}
++
+ int dev_stream_trim(int device, int keep) {
+     return dev()->stream_trim ? dev()->stream_trim(device, keep) : 0;
+ }
 diff --git a/core/engine.cpp b/core/engine.cpp
 index 6c4b5dc..6d54257 100644
 --- a/core/engine.cpp
@@ -289,6 +457,168 @@ index f50905a..d642195 100644
              if (!mapped.empty()) RAD_INFO("chat: reasoning_effort mapped: %s", mapped.c_str());
          }
          if (const std::string why = srv.check_reasoning_effort_map(); !why.empty()) {
+diff --git a/core/fleet/config.cpp b/core/fleet/config.cpp
+index cdc643d..487c381 100644
+--- a/core/fleet/config.cpp
++++ b/core/fleet/config.cpp
+@@ -1363,9 +1363,10 @@ void print_reference(FILE* to) {
+         "                                       free while models swap can leave the host unable to\n"
+         "                                       respond\n"
+         "  queue-reserve: N                     hardware queues reserved on each selected card at\n"
+-        "                                       load time, 1 to 24 (8). Each costs about 41 MiB of the\n"
+-        "                                       card; lower it to give a model claiming a whole card\n"
+-        "                                       the room, and do not lower it on a fleet that parks\n"
++        "                                       load time, 1 to 24 (auto: up to 8, capped to each\n"
++        "                                       card's usable compute HQDs). Each costs about 41 MiB\n"
++        "                                       of the card; lower it to give a model claiming a whole\n"
++        "                                       card the room, and do not exceed the card's HQDs\n"
+         "  disk-tier: DIR                       the prefix-cache disk tier and park files\n"
+         "  pinned-numa-node: N                  prefer this NUMA node for pinned host memory\n"
+         "                                       (default: the node nearest each card)\n"
+diff --git a/core/fleet/fleet.cpp b/core/fleet/fleet.cpp
+index eab946b..1baa699 100644
+--- a/core/fleet/fleet.cpp
++++ b/core/fleet/fleet.cpp
+@@ -291,6 +291,31 @@ constexpr int     kMaxQueuesAhead = 24;
+ constexpr int     kKeepQueues     = 4;
+ static_assert(kMaxQueuesAhead == 24, "config.cpp bounds memory.queue-reserve at 24, this ceiling");
+ 
++/* Usable compute queues on a card reporting `hqds` hardware compute queue slots (`num_cp_queues`),
++ * leaving one slot for ROCr's own internal compute queue so MES never oversubscribes and time-slices
++ * active dual-lane streams (observed on 4-HQD gfx1201: 9 queues on 4 HQDs added +25 us/kernel and
++ * +130 us per dual-lane overlap). 0 when the backend does not report HQDs. */
++int usable_cp_queues(int hqds) { return hqds > 0 ? std::max(1, hqds - 1) : 0; }
++
++struct CardQueueLimits {
++    int reserve = kReserveQueues;
++    int cap     = kMaxQueuesAhead;
++    int keep    = kKeepQueues;
++};
++
++CardQueueLimits card_queue_limits(int hqds, int64_t explicit_reserve) {
++    CardQueueLimits lim;
++    if (explicit_reserve > 0) {
++        lim.reserve = (int)std::min<int64_t>(explicit_reserve, kMaxQueuesAhead);
++        lim.cap     = kMaxQueuesAhead;
++    } else if (const int usable = usable_cp_queues(hqds); usable > 0) {
++        lim.reserve = std::min(kReserveQueues, usable);
++        lim.cap     = std::min(kMaxQueuesAhead, usable);
++    }
++    lim.keep = std::min(kKeepQueues, lim.reserve);
++    return lim;
++}
++
+ /* `more` queues opened on card `c` beside the `idle` it keeps; how many were. A stream takes a
+  * kept queue before it opens one, so the kept ones are held while the new ones are opened. */
+ int open_queues(int c, int more, int idle) {
+@@ -650,8 +675,12 @@ private:
+     static bool op_may_place(int op);
+     int    close_idle_queues(const Model& m, const std::map<int, int64_t>& need);
+     void   reopen_queues(const std::vector<int>& cards);
+-    /* A model that leaves cards quiet closes their kept queues back to `keep`; the number closed. */
++    /* A model that leaves cards quiet closes their kept queues back to `keep` (< 0: each card's
++     * HQD-aware keep count); the number closed. */
+     int    trim_quiet_queues(Model& m, const std::vector<int>& cards, int keep, const char* why);
++    CardQueueLimits queue_limits(int card) const {
++        return card_queue_limits(dev_cp_queues(card), fc_.queue_reserve);
++    }
+ 
+     void   fail(Model& m, const std::string& why, const char* code);
+     bool   choose_cards(Model& m, const Config& cfg, std::vector<int>* out, std::string* why);
+@@ -1344,7 +1373,8 @@ void Fleet::reopen_queues(const std::vector<int>& cards) {
+     for (int c : cards) {
+         int open = 0, idle = 0;
+         dev_stream_counts(c, &open, &idle);
+-        int more = std::min(queue_reserve_ - idle, kMaxQueuesAhead - open);
++        const CardQueueLimits lim = queue_limits(c);
++        int more = std::min(lim.reserve - idle, lim.cap - open);
+         more = (int)std::min<int64_t>(more, room_on(c) / kQueueBytes);
+         if (more <= 0) continue;
+         const int n = open_queues(c, more, idle);
+@@ -1390,7 +1420,7 @@ bool Fleet::reclaim_card(int c, const Model* departing) {
+     case CardUse::InFlight: return false;
+     case CardUse::Resident: return true;
+     case CardUse::Parked:
+-        (void)dev_stream_trim(c, queue_keep_);
++        (void)dev_stream_trim(c, queue_limits(c).keep);
+         return true;
+     case CardUse::Empty: return dev_trim_idle(c);
+     }
+@@ -1427,7 +1457,7 @@ int Fleet::close_idle_queues(const Model& m, const std::map<int, int64_t>& need)
+     std::vector<int> closed;
+     for (auto& [c, bytes] : need) {
+         if (room_on(c) >= bytes || !card_quiet(c, &m)) continue;
+-        int k = dev_stream_trim(c, queue_keep_);
++        int k = dev_stream_trim(c, queue_limits(c).keep);
+         if (room_on(c) < bytes && card_empty(c, &m))
+             k += dev_stream_trim(c, 0);
+         if (k > 0) {
+@@ -1447,12 +1477,15 @@ int Fleet::close_idle_queues(const Model& m, const std::map<int, int64_t>& need)
+ int Fleet::trim_quiet_queues(Model& m, const std::vector<int>& cards, int keep, const char* why) {
+     std::lock_guard<std::recursive_mutex> room(room_mu_);
+     int n = 0;
++    int kept_max = 0;
+     std::vector<int> closed;
+     for (int c : cards)
+         if (card_quiet(c, &m)) {
+-            const int k = dev_stream_trim(c, keep);
++            const int target = keep < 0 ? queue_limits(c).keep : keep;
++            const int k = dev_stream_trim(c, target);
+             if (k > 0) {
+                 n += k;
++                kept_max = std::max(kept_max, target);
+                 closed.push_back(c);
+             }
+         }
+@@ -1460,7 +1493,7 @@ int Fleet::trim_quiet_queues(Model& m, const std::vector<int>& cards, int keep,
+         RAD_INFO("model %s: %s, %d kept queue(s) closed on card(s) %s (%s of the cards left free, "
+                  "%d kept for the next streams)",
+                  m.entry.name.c_str(), why, n, cards_str(closed).c_str(),
+-                 humanb((int64_t)n * kQueueBytes).c_str(), keep);
++                 humanb((int64_t)n * kQueueBytes).c_str(), kept_max);
+     return n;
+ }
+ 
+@@ -1956,7 +1989,7 @@ int Fleet::park(Model& m, const std::map<int, int64_t>& want, const std::string&
+     /* Its queues go with it: a parked model holds none, and the card is empty of work, which is
+      * the one moment a queue may be destroyed without risk. Four are left for its restore's own
+      * streams (two a rank, a third where it runs a second lane). */
+-    (void)trim_quiet_queues(m, m.cards, queue_keep_, "parked");
++    (void)trim_quiet_queues(m, m.cards, -1, "parked");
+     if (got.host > 0) start_spill(m);
+     return short_of ? 0 : 1;
+ }
+@@ -5000,10 +5033,28 @@ int Fleet::run() {
+         preload.empty() ? "each loads when a request first names it"
+                         : (std::to_string(preload.size()) + " load now, the rest on demand");
+     if (fc_.models.size() >= 2) {
++        int show_reserve = queue_reserve_;
++        const auto& report_cards = default_cards();
++        if (fc_.queue_reserve == 0 && !report_cards.empty()) {
++            int eff = 0;
++            for (int c : report_cards) eff = std::max(eff, queue_limits(c).reserve);
++            if (eff > 0) show_reserve = eff;
++        }
+         RAD_INFO("fleet: %zu model(s) on card(s) %s; queue-reserve up to %d hardware queue(s) "
+                  "(%s) per selected card at load time; %s",
+-                 fc_.models.size(), cards_str(cards_).c_str(), queue_reserve_,
+-                 humanb((int64_t)queue_reserve_ * kQueueBytes).c_str(), load_mode.c_str());
++                 fc_.models.size(), cards_str(cards_).c_str(), show_reserve,
++                 humanb((int64_t)show_reserve * kQueueBytes).c_str(), load_mode.c_str());
++        if (fc_.queue_reserve > 0) {
++            for (int c : cards_) {
++                const int hqds = dev_cp_queues(c);
++                const int usable = usable_cp_queues(hqds);
++                if (usable > 0 && queue_reserve_ > usable)
++                    RAD_WARN("fleet: card %d has %d hardware compute queue slot(s) (%d usable "
++                             "beside the runtime's own); memory.queue-reserve %d oversubscribes "
++                             "them and can force MES time-slicing",
++                             c, hqds, usable, queue_reserve_);
++            }
++        }
+     } else {
+         RAD_INFO("fleet: %zu model(s) on card(s) %s; %s",
+                  fc_.models.size(), cards_str(cards_).c_str(), load_mode.c_str());
 diff --git a/core/mem/prefix.cpp b/core/mem/prefix.cpp
 index 09f481b..f6b9c6c 100644
 --- a/core/mem/prefix.cpp
@@ -1203,6 +1533,59 @@ index 79e8024..f70844e 100644
  /* LFM3 resumes three kinds of state at once: the full-attention layers from the cached blocks, the
   * sliding layers from a window snapshot, and the convolutions' last inputs from the same checkpoint
   * slot. The convolutions make it a linear-state model to the scheduler, so checkpoints follow the
+diff --git a/tests/fleet_guard_test.cpp b/tests/fleet_guard_test.cpp
+index 0af2119..3a12e1b 100644
+--- a/tests/fleet_guard_test.cpp
++++ b/tests/fleet_guard_test.cpp
+@@ -1264,4 +1264,48 @@ TEST(exclusive_partner_yields_and_waiting_host_passing_on) {
+     rad::fleet::FleetSwapHoldTestAccess::exclusive_partner_yields_and_waiting_host_passing_on();
+ }
+ 
++TEST(queue_reserve_respects_card_hqds) {
++    using namespace rad::fleet;
++    /* 4-HQD RDNA 4 (gfx1201): 1 slot left for ROCr's internal compute queue -> 3 usable. */
++    const CardQueueLimits r4 = card_queue_limits(4, 0);
++    CHECK_EQ(r4.reserve, 3);
++    CHECK_EQ(r4.cap, 3);
++    CHECK_EQ(r4.keep, 3);
++
++    /* 8-HQD card: 7 usable, default keep stays 4. */
++    const CardQueueLimits q8 = card_queue_limits(8, 0);
++    CHECK_EQ(q8.reserve, 7);
++    CHECK_EQ(q8.cap, 7);
++    CHECK_EQ(q8.keep, 4);
++
++    /* 24-HQD card: default 8 unchanged. */
++    const CardQueueLimits q24 = card_queue_limits(24, 0);
++    CHECK_EQ(q24.reserve, 8);
++    CHECK_EQ(q24.cap, 23);
++    CHECK_EQ(q24.keep, 4);
++
++    /* Unknown backend (0 HQDs): legacy defaults preserved. */
++    const CardQueueLimits unk = card_queue_limits(0, 0);
++    CHECK_EQ(unk.reserve, kReserveQueues);
++    CHECK_EQ(unk.cap, kMaxQueuesAhead);
++    CHECK_EQ(unk.keep, kKeepQueues);
++
++    /* Explicit memory.queue-reserve overrides the HQD cap. */
++    const CardQueueLimits ov1 = card_queue_limits(4, 1);
++    CHECK_EQ(ov1.reserve, 1);
++    CHECK_EQ(ov1.cap, kMaxQueuesAhead);
++    CHECK_EQ(ov1.keep, 1);
++
++    const CardQueueLimits ov8 = card_queue_limits(4, 8);
++    CHECK_EQ(ov8.reserve, 8);
++    CHECK_EQ(ov8.cap, kMaxQueuesAhead);
++    CHECK_EQ(ov8.keep, 4);
++
++    /* Degenerate 1-HQD card never drops to 0. */
++    const CardQueueLimits q1 = card_queue_limits(1, 0);
++    CHECK_EQ(q1.reserve, 1);
++    CHECK_EQ(q1.cap, 1);
++    CHECK_EQ(q1.keep, 1);
++}
++
+ RAD_TEST_MAIN()
 diff --git a/tests/mem_test.cpp b/tests/mem_test.cpp
 index 3f25325..cf9f245 100644
 --- a/tests/mem_test.cpp
