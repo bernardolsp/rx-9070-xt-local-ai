@@ -32,6 +32,7 @@ models:
     model: /path/to/models/breadchonk-v3-37g-downboost-mtp.rad
     tp: 1
     placement: expert_tiered
+    copyless-residents: true
     host-pool-mib: 21504
     host-headroom-mib: 1024
     kv-cache-dtype: i6r
