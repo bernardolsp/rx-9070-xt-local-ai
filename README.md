@@ -20,15 +20,44 @@ All measurements run on one desktop PC with an AMD Radeon RX 9070 XT 16 GB (`gfx
 
 ## Measured configurations at a glance
 
-All three active models run from one patched Radiance `v2.13.0` Wave 3 binary behind `llama-swap v286`. With PR `#1749` (`vision-tower-placement: disk`, by `@rescbr`), both Glimmer and NemoChonk keep their image encoders on NVMe (`0 B` VRAM and `0 B` idle RAM), load them on demand for image requests, and release host RAM afterward with `+0.0 MiB` swap across live hotswaps.
+All three active models run from one patched Radiance `v2.13.0` Wave 4 binary behind `llama-swap v286`. With PR `#1749` (`vision-tower-placement: disk`, by `@rescbr`), both Glimmer and NemoChonk keep their image encoders on NVMe (`0 B` VRAM and `0 B` idle RAM), load them on demand for image requests, and release host RAM afterward with `+0.0 MiB` swap across live hotswaps. Both Glimmer profiles enable PR `#1823` (`reply-snapshot: on`) for `-90%` to `-96%` fewer re-prefilled tokens on multi-turn chats, and NemoChonk enables `copyless-residents: true` and PR `#1807` (`0.3%` restart variance).
 
 | Model and quant | Context (with disk vision) | Parallel slots | Code decode | Prose decode | Cold prefill | Cold load | Benchmarks (`infra` / `chat` / `v1` / `v2`) |
 |---|---|---|---|---|---|---|---|
-| Muse Glimmer 1.5 30B (`Coder393 Calib i8head`, `i6r` KV) | 524K | 3 | 229.7 avg / 393.9 peak (67.0 s `infra`, 218 to 263 3-slot) | 98.4 t/s | 2,125.4 t/s (120K) | 3.5 s | 100 / 120 / 100 / 100 |
-| Muse Glimmer 1.5 30B (`Coder393 Calib i8head`, `i4r` KV + Quest V2.1) | 786K | 3 | 218.0 avg / 352.3 peak (132.1 t/s at 730K) | 92.2 t/s | 1,974.5 t/s (`MALL=1`) | 3.5 s | 91 / 116 / 100 / 100 |
-| NemoChonk-Nano 95B (`Breadchonk v3.0 37G`, `i6r` KV) | 512K native VRAM + disk Pixtral Vision | 1 | 115.2 avg / 132.3 peak (`66.9 t/s` at 500K) | 98.3 t/s | 4,026 to 4,964 t/s | 12.0 s | 99 / 120 / 100 / 100 |
-| Qwen4-35B-A3B (`StillDeadcode 1215`, `INT8` KV) | 307K (text-only) | 3 | 272 to 283 t/s | 172 to 207 t/s | 8,435 t/s (16K) | 9.6 s | 87 (`T=1.0`) / not run / not run |
-| NemoChonk-Nano 95B ExLlamaV3 fallback (`SC2.60bpw`, `Q4` KV) | 256K (text-only) | 2 (at 128K) | 107 to 128 t/s | 106.6 t/s (DevBench) | 1,872 to 2,321 t/s | 31 s | 100 / Feature eval 76.5 |
+| Muse Glimmer 1.5 30B (`Coder393 Calib i8head`, `i6r` KV) | 524K (`#1823` reply-snapshot) | 3 | 229.7 avg / 394.6 peak (`-89.9%` re-prefill, `2.79x` TTFT) | 98.4 t/s | 2,125.4 t/s (120K) | 4.3 s | 100 / 120 / 100 / 100 |
+| Muse Glimmer 1.5 30B (`Coder393 Calib i8head`, `i4r` KV + Quest V2.1 + NoPE `alpha=0.15`) | 786K (`3/3` at 500K) | 3 | 218.0 avg / 352.3 peak (`109 t/s` at 500K, `132 t/s` at 730K) | 92.2 t/s | 1,974.5 t/s (`MALL=1`) | 4.3 s | 91 / 116 / 100 / 100 |
+| NemoChonk-Nano 95B (`Breadchonk v3.0 37G`, `i6r` KV + `copyless-residents`) | 512K native VRAM + disk Pixtral Vision | 1 | 115.2 avg / 132.3 peak (`+4.8%` code, `66.9 t/s` at 500K) | 98.3 t/s (`+6.9%`) | 3,744 to 4,964 t/s | 12.0 s | 99 / 120 / 100 / 100 |
+| Qwen4-35B-A3B (`StillDeadcode 1215`, `INT8` KV) | 307K (text-only) | 3 | 235 (`low`) / 218 (`high`) to 283 t/s | 172 to 207 t/s | 8,435 t/s (16K) | 7.8 s | 87 (`T=1.0`) / not run / not run |
+| NemoChonk-Nano 95B ExLlamaV3 (`SC2.60bpw`, `Q4` KV, `rdna4-lab` + `#755/#794/#798/#788`) | 256K (+ streamed Vision) | 2 (at 128K) | 126.2 avg / 161.9 peak (`156.7 s` `infra-code-v1`) | 118.3 t/s | 4,000 to 4,384 t/s | 75 s | 100 / Feature eval 76.5 |
+
+## Wave 4 highlights: multi-turn cache, 500K recall, and 95B prefill
+
+Wave 4 adds five upstream Radiance PRs (`#1804`, `#1821`, `#1783`, `#1823`, `#1807`), inference-time NoPE softmax scaling for Glimmer's 13 global layers, `copyless-residents: true` for NemoChonk, and a rebased ExLlamaV3 `rdna4-lab` stack with PRs `#755`, `#794`, `#798`, and `#788`. Full patch diffs and credits live in [patches/radiance-wave4/README.md](patches/radiance-wave4/README.md) and [patches/README.md](patches/README.md).
+
+![Wave 4 highlights: multi-turn reply-snapshot, 500K NoPE exact recall, matched real-corpus 95B prefill, and NemoChonk infra-code-v1 wall time](assets/radiance-wave4-highlights.png)
+
+### Matched real-corpus 95B cold prefill (client wall TTFT)
+
+Measured on the same fixed Python, Markdown, and C++ corpus at `32K`, `128K`, and `250K` prompt tokens on 16 GB VRAM and 32 GB RAM (`+0.0 MiB` swap growth on both engines).
+
+| Depth | Radiance Wave 4 NemoChonk (`Breadchonk 37G`, 512K `i6r`) | ExLlamaV3 Wave 4 NemoChonk (`SC2.60bpw`, 256K `Q4`, `CHUNK=12288`) | Difference |
+|---|---:|---:|---|
+| 32K | 4,005.6 t/s (8.18 s) | 4,196.8 t/s (7.81 s) | ExLlamaV3 +4.8% |
+| 128K | 3,890.7 t/s (33.68 s) | 4,383.7 t/s (29.90 s) | ExLlamaV3 +12.7% (`2.24x` over v1.7.5) |
+| 250K | 3,744.4 t/s (68.20 s) | 4,146.0 t/s (61.60 s) | ExLlamaV3 +10.7% (-6.6 s) |
+
+### Glimmer 1.5 long-context multi-needle recall (`i4r`, 16 GB VRAM)
+
+A 12-line `libr4d` log-length temperature scale (`RADIANCE_GLIMMER_NOPE_SCALE_ALPHA=0.15`, `L0=131072`) on Glimmer's 13 NoPE global layers counters softmax dilution at `500K` tokens with zero retraining and `+0.0 MiB` swap growth. `RADIANCE_GLIMMER_QUEST_MIN_CTX=393216` keeps dense attention through `384K`, and `RADIANCE_GLIMMER_QUEST_PAGE_TILES=4` keeps 64-token Quest pages past `512K`.
+
+| Configuration (`glimmer-1.5-30b-1m`, `i4r`) | Context | Exact Fieldpost hits | Decode speed | Prefill speed | Swap delta |
+|---|---:|---:|---:|---:|---:|
+| Dense + `QUEST_MIN_CTX=393216` | 350,758 | 3/3 (100%) | 122.8 t/s | 1,465.8 t/s | 0.0 MiB |
+| Dense baseline (`alpha=0.00`) | 500,754 | 2/3 (miss) | 90.9 t/s | 1,229.0 t/s | 0.0 MiB |
+| Dense `alpha=0.15` | 500,754 | 3/3 (100%) | 109.0 t/s (+19.9%) | 1,227.6 t/s | 0.0 MiB |
+| Dense `alpha=0.30` | 500,754 | 3/3 (100%) | 114.0 t/s (+25.4%) | 1,226.8 t/s | 0.0 MiB |
+| Quest V2.1 + `alpha=0.15` | 500,754 | 3/3 (100%) | 104.5 t/s | 1,226.9 t/s | 0.0 MiB |
+| Dense / Quest (`PAGE_TILES=4`) + `alpha=0.15` | 650,750 | 1/3 (ceiling) | 99.4 to 106.3 t/s | 1,062.8 t/s | 0.0 MiB |
 
 ## Stock Radiance v2.13.0 vs. our patch stack
 
@@ -70,7 +99,7 @@ Two patterns stand out in the data. First, Gemini 4 Neon still needed about 40% 
 
 Every local setup on 16 GB of VRAM and 32 GB of RAM comes with hard limits. The list below records every drawback we observed and every optimization we tested and rejected.
 
-- Glimmer recall past 400K tokens: Glimmer 1.5 hits 100% exact multi-needle recall at 350K tokens across `i8`, `i6r`, and `i4r` KV caches, and stays at 2/3 exact recall at 600K (`i6r`). Past 400K to 500K tokens on repetitive history, the 13 global layers dilute attention mass and occasionally swap one distant ID for a neighbor ID. Because those 13 layers use no positional encoding (`NoPE`), higher KV precision (`Q6`/`i8`) and `FP64` RoPE did not remove that ceiling.
+- Glimmer recall past 500K tokens: with `RADIANCE_GLIMMER_NOPE_SCALE_ALPHA=0.15` on the 13 global NoPE layers, Glimmer 1.5 (`i4r`) now hits 3/3 (100%) exact multi-needle Fieldpost recall at 350K and 500K tokens (`104.5` to `114.0 t/s`, `+0.0 MiB` swap). At 650K tokens, exact recall drops to 1/3 (`99.4` to `106.3 t/s`, with `QUEST_PAGE_TILES=4` preventing coarse 128-token page loops), marking 500K as the inference-only exact-recall ceiling without retraining.
 - Glimmer cold prefill speed: Wave 3 (`max-num-batched-tokens: 1024`, fused rotated KV store, and `RADIANCE_I4R_PREFILL_FP8=1`) lifted 120K cold prefill from 969 tok/s to 2,125.4 tok/s (2.19x) and 350K cold prefill from 1,041 tok/s to 1,474.5 tok/s. PR `#1781` also keeps interior checkpoints so resuming a 43K partial prefix inside an 87K prompt drops from 10.33 s to 0.23 s (44.8x). When even faster cold prefill matters most, use NemoChonk (4,026 to 4,964 tok/s) or Qwen4 (8,435 tok/s).
 - NemoChonk reasoning loops and concurrency: Without a reasoning cap, NemoChonk `IQ2R-XL` looped inside `<think>` on a unified-diff task and scored 90/100 on `infra-code-v1`. Setting `thinking-token-budget: 6144` resolved that loop and raised the score to 100/100. On Radiance, NemoChonk runs one active request at a time (`max-num-seqs: 1`), and its 2-bit routed experts carry `0.0494` KLD. If you need 2 parallel slots or lower weight KLD (`0.0155`), use the ExLlamaV3 `SC2.60bpw` fallback.
 - Scope limit of `deep-eng-v1` and `deep-eng-v2`: Self-contained repositories of 6 to 16 files with a clear `ISSUE.md` test mathematical and concurrency correctness, not navigation inside 500,000-line legacy codebases. Use our 2-hour [full-stack feature evaluation (`openbot-eval`)](openbot-eval/README.md) and Terminal-Bench runs alongside them.
@@ -79,7 +108,7 @@ Every local setup on 16 GB of VRAM and 32 GB of RAM comes with hard limits. The 
 - Rejected CPU tail on 6-core Ryzen 7600X: decoding 2-bit NemoChonk experts on the CPU slowed generation by 14% compared to PCIe streaming to the GPU.
 - Rejected quant, `nemochonk-nano-iq3r-xs-mtp.rad` (41.1 GiB): spilled 4 GiB into system swap on 32 GB of RAM.
 - Rejected memory approach, plain RAM paging for dense Glimmer KV: dense attention reads every token at every step, so PCIe bandwidth caps decode below 15 tok/s.
-- Rejected Wave 3 experiments (documented in [patches/radiance-wave3/README.md](patches/radiance-wave3/README.md)): pre-mixer GPU SDMA expert prefetch (`p2-nemo-xp`, bit-exact but 33% slower from mixer host-sync stalls), TensorFold DFlash-2 on NemoChonk (`46.5` to `83.1 t/s` vs `95.4 t/s` MTP-3), Quest V2 L2-normalized unrotated scoring (`1/3` recall regression, replaced by Quest V2.1), and `RADIANCE_IQR_PREFILL_MALL=1` as global default (`-7.1%` 120K prefill, kept opt-in on `-1m` for `+220 MiB` VRAM).
+- Rejected Wave 3 and Wave 4 experiments (documented in [patches/radiance-wave3/README.md](patches/radiance-wave3/README.md) and [patches/radiance-wave4/README.md](patches/radiance-wave4/README.md)): pre-mixer GPU SDMA expert prefetch (`p2-nemo-xp`, 33% slower), TensorFold and `tlwu` `d=15` DFlash-2 on NemoChonk (`62.0` vs `102.2 t/s` MTP-3), Quest L2-normalized query scoring (regressed recall at 500K to 650K), Glimmer `i6r` 2-slot/512-batch (`-15.6%` 350K prefill and still rejected 500K), Qwen4 `prefix-resume: nearest` (`7.72` vs `7.27 s` baseline), NemoChonk `xprefetch` `kXpSlots=4` (prefetch accuracy dropped `58.5%` to `52.1%`, `-0.5%` decode), and RDNA4 ISA tests on `libr4d` (`TH=1 NT` `-7.6%` Glimmer / `-3.3%` NemoChonk from L0/L1 bypass; `TH=5 RT_NT` and `v_dual_and_b32` VOPD within `+/-0.7%` because both kernels are bandwidth-bound).
 
 ## Next steps and open improvements
 
