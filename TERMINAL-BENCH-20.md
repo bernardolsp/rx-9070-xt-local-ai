@@ -7,22 +7,23 @@ This page records two sets of Harbor `Pi` agent tests on our custom `eumesmobern
 
 ![Terminal-Bench 2.1 and 2.0 Validation](assets/radiance-terminal-bench-20.png)
 
-## Full n=88 OpenEvals Terminal-Bench 2.1 results
+## Preliminary full n=88 OpenEvals Terminal-Bench 2.1 results
 
-The table below compares models on the exact same 88 tasks and `Pi` `xhigh` harness configuration.
+The table below compares models on the exact same 88 tasks and `Pi` `xhigh` harness configuration. Treat our `n=88` row as a preliminary first-pass run: every OpenEvals row ran 4 parallel slots on an H200 or RTX PRO 6000 with `0` agent timeouts on stock Glimmer, whereas our run hit `7` agent timeouts under `-n 12` concurrency and uses the `Coder393-EfficientThink` checkpoint.
 
-| Model (`n=88` OpenEvals Terminal-Bench 2.1) | File size | Pass rate | `95%` Wilson CI | Notes |
-| --- | ---: | ---: | --- | --- |
-| OpenEvals `Muse-Glimmer-1.5-30B Q8_0` | `~32 GB` | `80.7%` (`71 / 88`) | `71.2%` to `87.6%` | Unquantized 8-bit reference |
-| OpenEvals `Muse-Glimmer-1.5-30B Ora 2.5bpw` | `~12 GB` | `80.7%` (`71 / 88`) | `71.2%` to `87.6%` | Post-quantization RCO training |
-| OpenEvals `Muse-Glimmer-1.5-30B NVFP4` (SGLang) | `~18 GB` | `78.4%` (`69 / 88`) | `68.7%` to `85.7%` | Blackwell FP4 |
-| `eumesmobernas` Glimmer Calib `IQ4R-S` (ours, Radiance) | `16.66 GiB` | `77.3%` (`68 / 88`) | `67.5%` to `84.8%` | `84.0%` non-timeout (`7` timeouts, `0` infra errors); `92.2%` cache hit (`113.6M` in, `1.76M` out) |
-| OpenEvals `Muse-Glimmer-1.5-30B NVFP4` (vLLM) | `~18 GB` | `75.9%` (`67 / 88`) | `65.9%` to `83.6%` | Blackwell FP4 |
-| OpenEvals `Muse-Glimmer-1.5-30B UD-Q4_K_XL` (llama.cpp) | `~20 GB` | `74.7%` (`66 / 88`) | `64.6%` to `82.6%` | Does not fit inside 16 GB VRAM with long context |
+| Model (`n=88` OpenEvals Terminal-Bench 2.1) | File size | Pass rate | `95%` CI | Agent timeouts | Notes |
+| --- | ---: | ---: | --- | ---: | --- |
+| OpenEvals `Muse-Glimmer-1.5-30B Q8_0` (llama.cpp) | `~32 GB` | `80.7%` (`71 / 88`) | `72.3%` to `89.1%` | `0` | 8-bit reference (H200, 4 slots) |
+| OpenEvals `Muse-Glimmer-1.5-30B Ora 2.5bpw` (llama.cpp) | `~12 GB` | `80.7%` (`71 / 88`) | `72.3%` to `89.1%` | `0` | Post-quantization QAD/RCO training (not one-shot PTQ) |
+| OpenEvals `Muse-Glimmer-1.5-30B NVFP4` (vLLM) | `~18 GB` | `78.4%` (`69 / 88`) | `69.6%` to `87.2%` | `0` | Blackwell FP4 (RTX PRO 6000, 4 slots) |
+| `eumesmobernas` Glimmer Calib `IQ4R-S` (ours, Radiance, prelim) | `16.66 GiB` | `77.3%` (`68 / 88`) | `67.5%` to `84.8%` | `7` | `84.0%` non-timeout (`68 / 81`), `0` infra errors; `92.2%` cache hit (`113.6M` in, `1.76M` out) |
+| OpenEvals `Muse-Glimmer-1.5-30B NVFP4` (llama.cpp) | `~18 GB` | `75.9%` (`67 / 88`) | `66.7%` to `85.0%` | `0` | Blackwell FP4 (RTX PRO 6000, 4 slots) |
+| OpenEvals `Muse-Glimmer-1.5-30B UD-Q4_K_XL` (llama.cpp) | `~20 GB` | `74.7%` (`66 / 88`) | `65.4%` to `84.0%` | `0` | Does not fit inside 16 GB VRAM with long context |
 
 ### Host split and engineering notes
 
 1. We ran `80` of the `88` tasks on a patched `gfx942` MI300X (`bf16` KV cache, `63 / 80 = 78.8%`) and completed the final `8` tail tasks on our local RX 9070 XT (`524K i6r` KV cache, `0 MiB` swap, `5 / 8 = 62.5%`).
+2. `Ora 2.5bpw` (`80.7%`) uses gradient-based post-quantization distillation rather than one-shot PTQ, and only 3 tasks out of 88 separate `68 / 88` (`77.3%`) from `71 / 88` (`80.7%`). On single-attempt `T=1.0` runs, even the same `NVFP4` weights differed by 2 tasks between vLLM (`78.4%`) and `llama.cpp` (`75.9%`).
 2. Two Debian 11 (`bullseye`) tasks (`qemu-alpine-ssh` and `qemu-startup`) failed container setup because `deb.debian.org` returned HTTP `404` for `curl`. Adding a temporary fallback to `archive.debian.org` in Harbor's apt command let both tasks run cleanly, and both passed (`2 / 2`).
 3. On the MI300X, profiling Radiance `libcdna` revealed that `attn_paged_kernel` used a scalar loop at `64K` context (`~11 tok/s/stream`) and our `gfx942` int8 MFMA shim zero-padded half of `v_mfma_i32_16x16x32_i8`. Adding `mfma_i8_k32` and MFMA split-KV paged attention raised `64K` decode speed to `71.7 tok/s/stream` (`~6x` faster) and `8`-parallel `19K` decode from `307` to `479 agg tok/s` with bit-exact greedy parity.
 
