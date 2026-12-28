@@ -35,13 +35,13 @@ This page records end-to-end Terminal-Bench 2.0 agent runs on one desktop PC wit
 
 ## What these runs showed
 
-1. Calibrated `3.4 bpw` Glimmer matched `Q8_0` accuracy on this slice. Once we switched from `terminus-2` at `medium` effort (`-n 3`) to Harbor `Pi` at `xhigh` effort (`-n 1`), `glimmer-1.5-30b` rose from `66.7%` to `80.0%` (`85.7%` non-timeout). It solved both `compile-compcert` and `chess-best-move`, and served `97.8%` of its `21.40M` input tokens from Radiance PR `#1823` reply-snapshot cache.
+1. Calibrated `3.4 bpw` Glimmer reached `12 / 15` (`80.0%`, `95%` Wilson CI `54.8%` to `93.0%`, or `12 / 14 = 85.7%` non-timeout) once we switched from `terminus-2` at `medium` effort (`-n 3`) to Harbor `Pi` at `xhigh` effort (`-n 1`). It solved both `compile-compcert` and `chess-best-move`, and served `97.8%` of its `21.40M` input tokens from Radiance PR `#1823` reply-snapshot cache.
 2. Reasoning effort and agent harness mattered more than small quantization differences on Breadchonk. At `reasoning_effort=low`, Breadchonk generated roughly `450` tokens per turn and marked `build-pov-ray` complete before copying the source files. Moving to `Breadchonk v4.0` with `Pi` and `reasoning_effort=high` (capped by `thinking-token-budget: 6144`) raised the pass rate from `30.0%` to `66.7%` (`71.4%` non-timeout), flipped `build-pov-ray`, `cancel-async-tasks`, and `circuit-fibsqrt` to PASS, and solved `compile-compcert`.
 3. CPU core count caused every timeout on `caffe-cifar-10`. That task trains a Caffe CNN on CPU inside the container and hit `AgentTimeoutError` on all 4 runs regardless of model. Running `-n 1` instead of `-n 3` eliminated CPU contention during Coq and OCaml builds and fixed `compile-compcert` on both models.
 
 ## Honest limits of this measurement
 
-1. Our local runs cover the first 15 deterministic tasks of `terminal-bench@2.0`, whereas the OpenEvals Local LLM Leaderboard evaluates 88 tasks of `terminal-bench@2.1` on cloud GPUs. The two sets overlap heavily, but small-sample variance (`n=15` vs `n=88`) means the leaderboard rows serve as context rather than an exact paired test.
+1. Our local runs cover the first 15 deterministic tasks of `terminal-bench@2.0`, whereas the OpenEvals Local LLM Leaderboard evaluates 88 tasks of `terminal-bench@2.1` on cloud GPUs. On `n=15`, the `95%` Wilson confidence intervals are wide (`54.8%` to `93.0%` for `12 / 15`, and `41.7%` to `84.8%` for `10 / 15`). Because both sample size and task set differ, the OpenEvals rows serve strictly as directional context rather than a direct leaderboard tie.
 2. `Breadchonk v3.0` (`terminus-2`, `low`) was aborted after 10 tasks once trajectory inspection confirmed that `low` reasoning effort caused premature stops. We moved directly to `Breadchonk v4.0` at `high` effort with `Pi`.
 3. For full weight-quantization fidelity against untouched BF16 and native MXFP4 teachers across 7 out-of-distribution domains, read [KLD-AND-KV-ANALYSIS.md](KLD-AND-KV-ANALYSIS.md).
 
