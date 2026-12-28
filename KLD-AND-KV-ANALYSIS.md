@@ -91,10 +91,45 @@ Keeping `glimmer-1.5-30b` and `nemochonk-95b` on `i6r` preserves `120/120` gener
 
 Enabling 2x FP8 E4M3 WMMA prefill legs on Glimmer added only `+0.00081` mean KL on `i6r` (`0.001317` to `0.002129`), kept PPL ratio at `1.00038`, produced `0 / 7,201` (`0.000%`) sure-position overturns across all four domains, and kept `infra-code-v1` at `100/100` (`14,759` tokens) while combining with `batch=1024` to double 120K cold prefill (`969` to `2,125.4 t/s`).
 
+## True-teacher KLD against untouched BF16 and native MXFP4 weights
+
+To measure total weight-quantization error (not just KV-cache error), we ported Radiance's `libcdna` kernel library from `gfx908` (CDNA1) to `gfx942` (MI300X CDNA3) with three small source edits. We verified the port with `cdna_selftest`, the `libref` op-oracle, and GPU-vs-CPU parity checks (`0.00020` mean KL and `0` sure-position overturns on Glimmer BF16). On a single rented MI300X node (`$1.40` total compute spend), we recorded top-256 plus exact `fp64` tail references for all four untouched teacher models across a 7-domain strictly out-of-distribution corpus (`27,422` positions for Glimmer and `27,775` positions for NemoChonk). We then scored every quantized `.rad` model locally on the RX 9070 XT.
+
+![True-Teacher KLD Validation on RX 9070 XT](assets/radiance-true-teacher-kld.png)
+
+### Muse Glimmer 1.5 30B (`27,422` positions, 7 domains)
+
+| Candidate | KV cache | Untouched teacher | Mean KL | Median KL | p99 | Top-1 | PPL ratio | Sure flips (`p >= 0.99`) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Coder393` BF16 (cross-teacher shift) | `bf16` | `Stock Glimmer 1.5` BF16 | `0.00086` | `0.000036` | `0.0109` | `99.22%` | `1.0005` | `0 / 13,329` |
+| `eumesmobernas` Calib IQ4R-S-V4 (`16.66 GiB`) | `bf16` | `Coder393` BF16 | `0.03832` | `0.001575` | `0.6639` | `94.81%` | `1.0336` | `15 / 13,325` |
+| `eumesmobernas` Calib (`524K` prod) | `i6r` | `Coder393` BF16 | `0.03920` | `0.001646` | `0.6655` | `94.68%` | `1.0331` | `19 / 13,325` |
+| `eumesmobernas` Calib (`786K` prod) | `i4r` | `Coder393` BF16 | `0.04354` | `0.002012` | `0.6953` | `94.35%` | `1.0375` | `17 / 13,325` |
+| Original `dannybastos` Uncalib (`16.61 GiB`) | `bf16` | `Stock Glimmer 1.5` BF16 | `0.05828` | `0.003622` | `0.8393` | `93.29%` | `1.0492` | `18 / 13,329` |
+| Original `dannybastos` Uncalib (`524K`) | `i6r` | `Stock Glimmer 1.5` BF16 | `0.05899` | `0.003686` | `0.8600` | `93.07%` | `1.0504` | `15 / 13,329` |
+
+Full 7-projection GPTQ Hessians (from `gostar77`) plus `u4` keystone `ffn_down` layers reduced weight KLD by `34.3%` (`0.05828` to `0.03832`) and median KLD by `56.5%` at the same `16.7 GiB` file size. The calibrated build beat the uncalibrated build on all 7 domains (`-53.6%` on Python infrastructure code, `-47.1%` on math, `-43.9%` on HIP/C++, and `-40.8%` on agentic tool calls). Even our `786K` `i4r` long-context profile (`0.04354`) scored `25.3%` lower mean KL than the uncalibrated model with a lossless `bf16` KV cache (`0.05828`).
+
+### NemoChonk-Nano 95B and Breadchonk (`27,775` positions, 7 domains)
+
+| Candidate | KV cache | Untouched teacher | Mean KL | Median KL | p99 | Top-1 | PPL ratio | Sure flips (`p >= 0.99`) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Breadchonk v3.0` Native (cross-teacher shift) | `bf16` | `Stock NemoChonk` Native | `0.00781` | `0.000454` | `0.0942` | `97.33%` | `0.9976` | `0 / 13,784` |
+| Ceiling: `danielcherubini` `IQ3R-S` (`49.8 GB`, OOM on 32 GB RAM) | `bf16` | `Stock NemoChonk` Native | `0.01615` | `0.000707` | `0.2354` | `96.45%` | `1.0101` | `1 / 13,784` |
+| `eumesmobernas` Breadchonk v3.0 37G (`37.04 GiB`) | `bf16` | `Breadchonk v3.0` Native | `0.04428` | `0.002147` | `0.6933` | `94.24%` | `1.0354` | `25 / 13,720` |
+| `eumesmobernas` Breadchonk v3.0 (`512K` prod) | `i6r` | `Breadchonk v3.0` Native | `0.04446` | `0.002180` | `0.7167` | `94.22%` | `1.0356` | `23 / 13,720` |
+| `eumesmobernas` Breadchonk v3.0 | `fp8` | `Breadchonk v3.0` Native | `0.04486` | `0.002216` | `0.7264` | `94.22%` | `1.0355` | `27 / 13,720` |
+| Original `danielcherubini` `IQ2R-XL` (`34.71 GiB`) | `bf16` | `Stock NemoChonk` Native | `0.05242` | `0.002570` | `0.8867` | `93.71%` | `1.0437` | `28 / 13,784` |
+| Original `danielcherubini` `IQ2R-XL` (`512K`) | `i6r` | `Stock NemoChonk` Native | `0.05275` | `0.002579` | `0.8866` | `93.78%` | `1.0442` | `26 / 13,784` |
+
+Boosting `16` of `28` `ffn_down_exps` layers to `u3` and `u4` cut weight KLD by `15.5%` (`0.05242` to `0.04428`) and cut the p99 tail by `21.8%` (`0.8867` to `0.6933`) across all 7 domains while staying at `0 MiB` swap on 32 GB RAM. Our `512K` `i6r` KV cache added only `+0.00018` mean KL and scored lower KLD than `fp8` KV (`0.04446` vs `0.04486`). A local `190`-second `$0` repack onto `chleba/breadchonk-nano-95b` `v4.0` (updating only the `88` changed Shard-1 BF16 tensors via `rad-convert --reuse --changed`) further lowered out-of-distribution perplexity from `2.7076` to `2.6667` (`1.0198x` over `v3.0` native and `1.0173x` over stock native, with `22` sure flips vs stock).
+
+Both quantized builds produced `0` sure-position flips across `agentic_tool_calls`, `chat_instruction`, `general_prose`, `infra_python_code`, and `math_reasoning` (plus `0` on `systems_hip_cpp` for Breadchonk). Almost every sure-position flip (`14 / 15` on Glimmer and `25 / 25` on Breadchonk) occurred inside `multi_lang_code`, which starts with verbatim memorized CPython `Lib/heapq.py`. Excluding that one memorized file, mean KLD across the other six real coding and agent domains is roughly `0.020` for Glimmer and `0.024` for Breadchonk 37G.
+
 ## Honest limits of this measurement
 
-1. These local KLD runs compare compressed KV caches and prefill kernels against a `bf16` KV cache on the same quantized weights (`IQ4R-S-V4` for Glimmer, `Breadchonk 37G` `IQ2R-XL` + down-boost for NemoChonk). They isolate KV-cache and prefill-kernel error, not weight-quantization error against the unquantized `BF16` or `MXFP4` teacher weights.
-2. We did not spin up an MI300X cloud node to record a full unquantized teacher `--kld-record` reference because stock Radiance does not include a `gfx942` (CDNA3) GPU kernel plugin (`libcdna` targets `gfx908` only). Running `--kld-record` on an MI300X would fall back to CPU `libavx` and take roughly an hour per model. Recording a teacher reference directly in PyTorch or vLLM and converting logits into Radiance's `.kld` record format remains an open future option if we later compare new weight quantizations.
+1. The KV-only tables earlier on this page isolate KV-cache and prefill-kernel error against a `bf16` KV baseline on the same quantized weights. The true-teacher section above measures full end-to-end quantization error against untouched BF16 and native MXFP4 teachers.
+2. `Breadchonk v4.0` was scored against the `v3.0` native and stock native teachers because `v4.0` changed `88` dense Shard-1 tensors after the MI300X VM was released. Its lower absolute perplexity (`2.6667` vs `2.7076`) confirms a clean repack, and all `30,673` MoE expert tensors are byte-identical to `v3.0`.
 3. All KLD documents in this run were under `16K` tokens. Long-context attention dilution past `350K` tokens is measured separately by our multi-needle Fieldpost runs (`fieldpost-glimmer-i6r-350k.agent.jsonl`, `glimmer_w3_quest21_fieldpost.agent.jsonl`, and `fieldpost-nemo-i6r-512k.agent.jsonl`).
 
 ## How to reproduce
