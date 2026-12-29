@@ -11,8 +11,8 @@ All measurements run on one desktop PC with an AMD Radeon RX 9070 XT 16 GB (`gfx
 ## Quick links
 
 - Recipes and kernel patches: [patches/README.md](patches/README.md), [Radiance Wave 1 to Wave 3 patch breakdown](patches/radiance-wave3/README.md), and [Radiance Wave 4 and ExLlamaV3 PR `#755` update](patches/radiance-wave4/README.md)
-- True-teacher KLD (untouched BF16 and native MXFP4 teachers on MI300X vs RX 9070 XT) and KV-cache PR `#1743` analysis: [KLD-AND-KV-ANALYSIS.md](KLD-AND-KV-ANALYSIS.md)
-- Terminal-Bench 2.0 validation with Harbor `Pi` and `terminus-2` (comparing against OpenEvals leaderboard scores): [TERMINAL-BENCH-20.md](TERMINAL-BENCH-20.md)
+- True-teacher KLD (untouched BF16 and native MXFP4 teachers across 7 OOD domains) and KV-cache PR `#1743` analysis: [KLD-AND-KV-ANALYSIS.md](KLD-AND-KV-ANALYSIS.md)
+- Full `n=88` OpenEvals Terminal-Bench 2.1 (`80.7%*` / `71/88` on 2nd pass for timeouts; `77.3%` pass 1) and local `n=15` TB 2.0 validation: [TERMINAL-BENCH-20.md](TERMINAL-BENCH-20.md)
 - Custom 16 GB VRAM + 32 GB RAM quants (how we built them and prebuilt Hugging Face `.rad` downloads): [patches/custom-quants/README.md](patches/custom-quants/README.md) · [`Coder393 Calib 16.7 GiB`](https://huggingface.co/eumesmobernas/Muse-Glimmer-1.5-30B-Coder393-IQ4R-S-V4-Calib-Radiance) · [`Breadchonk v4.0 37 GiB`](https://huggingface.co/eumesmobernas/Breadchonk-Nano-95B-v4-DownBoost-37G-Radiance) · [`Breadchonk v3.0 37 GiB`](https://huggingface.co/eumesmobernas/Breadchonk-Nano-95B-v3-DownBoost-37G-Radiance)
 - One-page quick reference: [TLDR.md](TLDR.md)
 - Open-source agentic benchmarks: [deep-eng-v1](deep-eng/README.md) and [deep-eng-v2](deep-eng-v2/README.md)
@@ -30,6 +30,28 @@ All three active models run from one patched Radiance `v2.13.0` Wave 4 binary be
 | NemoChonk-Nano 95B (`Breadchonk v3.0 37G`, `i6r` KV + `copyless-residents`) | 512K native VRAM + disk Pixtral Vision | 1 | 115.2 avg / 132.3 peak (`+4.8%` code, `66.9 t/s` at 500K) | 98.3 t/s (`+6.9%`) | 3,744 to 4,964 t/s | 12.0 s | 99 / 120 / 100 / 100 |
 | Qwen4-35B-A3B (`StillDeadcode 1215`, `INT8` KV) | 307K (text-only) | 3 | 235 (`low`) / 218 (`high`) to 283 t/s | 172 to 207 t/s | 8,435 t/s (16K) | 7.8 s | 87 (`T=1.0`) / not run / not run |
 | NemoChonk-Nano 95B ExLlamaV3 (`SC2.60bpw`, `Q4` KV, `rdna4-lab` + `#755/#794/#798/#788`) | 256K (+ streamed Vision) | 2 (at 128K) | 126.2 avg / 161.9 peak (`156.7 s` `infra-code-v1`) | 118.3 t/s | 4,000 to 4,384 t/s | 75 s | 100 / Feature eval 76.5 |
+
+## Terminal-Bench 2.1 (full n=88) and true-teacher KLD validation
+
+To measure quantization quality directly against untouched teachers and against datacenter leaderboard scores, we ran two full validation studies on our custom `16.66 GiB` Glimmer and `37.04 GiB` Breadchonk `.rad` builds.
+
+### Full `n=88` OpenEvals Terminal-Bench 2.1 (`Pi`, `xhigh`, `2.5x` time limits)
+
+![16.7 GiB Desktop Quant vs Top OpenEvals TB 2.1 Models](assets/radiance-tb21-vs-openevals.png)
+
+![Terminal-Bench 2.1 and 2.0 Validation](assets/radiance-terminal-bench-20.png)
+
+- On the exact OpenEvals Terminal-Bench 2.1 suite (`harborframework/terminal-bench-2.1@3e235df`, `88` tasks, `0` infra errors), our `16.66 GiB` calibrated Glimmer build passed `68 / 88` (`77.3%`, `95%` Wilson CI `67.5%` to `84.8%`, `7` agent timeouts) on pass 1 and **`71 / 88` (`80.7%*`, `95%` Wilson CI `71.2%` to `87.6%`, `2` timeouts, `93.7%` cache hits)** after a disclosed 2nd pass on only those `7` timed-out tasks locally on our RX 9070 XT (`-n 1`, `--override-cpus 8`).
+- Across all `116` rows in OpenEvals `tb21.json`, `80.7%*` ties `Muse-Glimmer-1.5-30B Q8_0` (`~32 GB`, H200) and `Ora 2.5bpw` (`~12 GB`, QAD/RCO) and ties for **third place among all model families**, behind only 95B+ datacenter and cloud models (`DeepSeek-V4.1-Flash FP8` `89.8%`, `NemoChonk-Nano-95B UD-Q4_K_XL` `87.5%`). Keep both `68 / 88` (raw pass 1) and `71 / 88` (timeout pass 2) visible together because retrying timed-out tasks at `T=1.0` adds a second sample on that subset and our build uses the `Coder393-EfficientThink` base checkpoint.
+- On our local RX 9070 XT `n=15` Terminal-Bench 2.0 knob ablation (`Pi`, `0 MiB` swap), dropping the legacy `6,144`-token thinking cap and raising `max_tokens` to `32,768` lifted `Breadchonk v4.0` from `10 / 15` to `11 / 15` (`73.3%`, `78.6%` non-timeout) while using fewer output tokens. Full tables, host split, and commands live in [TERMINAL-BENCH-20.md](TERMINAL-BENCH-20.md).
+
+### True-teacher KLD against untouched BF16 and native MXFP4 teachers
+
+![True-Teacher KLD Validation](assets/radiance-true-teacher-kld.png)
+
+- Recording all four untouched teachers on a patched `gfx942` MI300X (`7` out-of-distribution domains, `27,422` to `27,775` positions) and scoring `20` local RX 9070 XT runs showed that our `16.66 GiB` calibrated Glimmer build cuts mean KLD by **`34.3%`** (`0.05828` to `0.03832`) and median KLD by **`56.5%`** compared with `dannybastos` (`16.61 GiB`), winning `7 / 7` domains with `0` sure-position flips on agent and coding domains.
+- Our `37.04 GiB` `Breadchonk-37G` build cuts mean KLD by **`15.5%`** (`0.05242` to `0.04428`) and p99 tail error by **`21.8%`** compared with `danielcherubini` `IQ2R-XL` (`34.71 GiB`), winning `7 / 7` domains with `0 MiB` swap. Repacking `Breadchonk v4.0` locally in `190` seconds (`rad-convert --reuse --changed`) lowered out-of-distribution perplexity further from `2.7076` to `2.6667`.
+- Moving from `bf16` KV cache to 6-bit Hadamard-rotated `i6r` KV adds only `+0.00088` KL on Glimmer (`524K`) and `+0.00018` KL on Breadchonk (`512K`, beating `fp8` KV). Full 20-run tables and per-domain breakdowns live in [KLD-AND-KV-ANALYSIS.md](KLD-AND-KV-ANALYSIS.md).
 
 ## Wave 4 highlights: multi-turn cache, 500K recall, and 95B prefill
 
@@ -113,15 +135,14 @@ Every local setup on 16 GB of VRAM and 32 GB of RAM comes with hard limits. The 
 
 ## Next steps and open improvements
 
-These seven follow-up items target the remaining hardware bottlenecks on 16 GB VRAM and 32 GB RAM. Each item will only merge if local RX 9070 XT A/B benchmarks prove a net gain with zero swap growth and zero PR `#1743` sure-position regressions.
+These six follow-up items target the remaining hardware bottlenecks on 16 GB VRAM and 32 GB RAM. Each item will only merge if local RX 9070 XT A/B benchmarks prove a net gain with zero swap growth and zero PR `#1743` sure-position regressions.
 
-1. Unquantized teacher KLD reference: export top-256 logits on our four-domain out-of-distribution corpus from PyTorch or vLLM on one short MI300X run (about 20 minutes), convert those logits to Radiance `.kld` format, and score our quantized `.rad` weights against the unquantized teacher. This closes the gap that local `bf16`-KV KLD cannot measure, because stock Radiance does not ship `gfx942` GPU kernels.
-2. Glimmer `lm_head` `i8` to `IQR-6` (`TB=6`) check: `lm_head` currently uses roughly `1.01 GiB` of VRAM at `INT8`. Packing it to 6-bit rotated `IQR-6` with zero cloud cost (`rad-convert --reuse`) frees roughly `336 MiB` of VRAM (room for roughly `68K` more `i6r` tokens or `100K` more `i4r` tokens) and saves about `0.5` to `0.6 ms` per 15-node DFlash-2 verify pass, gated on KLD and `#1743` sure-position flips against `i8head`.
-3. NemoChonk `ffn_down_exps` promotion into freed RAM: PR `#1749` disk Vision and `host-pool-mib: 21504` leave roughly `4.6 GiB` of free host RAM. Promoting 4 to 8 additional middle MoE layers from `u2` to `u3`/`u4` via local `rad-convert --reuse` (on top of the 16/28 promoted layers in `Breadchonk 37G`) adds `1.5` to `2.5 GiB` while staying at `+0.0 MiB` swap.
-4. Asynchronous device-side NemoChonk expert prefetch: our `p2-nemo-xp` patch was bit-exact but ran 33% slower because copying router expert IDs back to the CPU stalled the mixer. Triggering PCIe expert prefetch from GPU memory through an asynchronous device-side ring without a host barrier can reclaim that PCIe overlap at 256K to 512K context.
-5. Glimmer `MALL` chunk-size sweep: `RADIANCE_IQR_PREFILL_MALL=1` currently uses ten 28 MB chunks, which frees `+220 MiB` of VRAM at a `-7.1%` cost on 120K prefill (`1,975` vs `2,125 t/s`). Sweeping 48 to 56 MB chunks (4 to 5 chunks inside the 64 MB Infinity Cache) can keep most of the VRAM gain while recovering near-`2,125 t/s` prefill speed.
-6. Glimmer `500K` to `750K` recall with per-layer Quest budgets: Quest V2.1 already lifts `730K` decode to `132.1 t/s` (`+45%`), and `128`-token pages scored `3/3` at `500K` where `64`-token pages scored `1/3`. Adding a per-layer top-k budget (higher `topk` on retrieval-heavy NoPE layers) and auto-enabling Quest only above `384K` tokens can preserve `3/3` recall at `350K` and lift `500K` to `730K` recall from one setting.
-7. Upstream engine watchlist: track Radiance PR `#1630` (`kv-dcp` dynamic context pruning) and Strata's public `GSQ-2.75` (`31.71 GiB`) release plus any HIP port of `NCX_IDX_I8=1` (`#11037`).
+1. Glimmer `lm_head` `i8` to `IQR-6` (`TB=6`) check: `lm_head` currently uses roughly `1.01 GiB` of VRAM at `INT8`. Packing it to 6-bit rotated `IQR-6` with zero cloud cost (`rad-convert --reuse`) frees roughly `336 MiB` of VRAM (room for roughly `68K` more `i6r` tokens or `100K` more `i4r` tokens) and saves about `0.5` to `0.6 ms` per 15-node DFlash-2 verify pass, gated on KLD and `#1743` sure-position flips against `i8head`.
+2. NemoChonk `ffn_down_exps` promotion into freed RAM: PR `#1749` disk Vision and `host-pool-mib: 21504` leave roughly `4.6 GiB` of free host RAM. Promoting 4 to 8 additional middle MoE layers from `u2` to `u3`/`u4` via local `rad-convert --reuse` (on top of the 16/28 promoted layers in `Breadchonk 37G`) adds `1.5` to `2.5 GiB` while staying at `+0.0 MiB` swap.
+3. Asynchronous device-side NemoChonk expert prefetch: our `p2-nemo-xp` patch was bit-exact but ran 33% slower because copying router expert IDs back to the CPU stalled the mixer. Triggering PCIe expert prefetch from GPU memory through an asynchronous device-side ring without a host barrier can reclaim that PCIe overlap at 256K to 512K context.
+4. Glimmer `MALL` chunk-size sweep: `RADIANCE_IQR_PREFILL_MALL=1` currently uses ten 28 MB chunks, which frees `+220 MiB` of VRAM at a `-7.1%` cost on 120K prefill (`1,975` vs `2,125 t/s`). Sweeping 48 to 56 MB chunks (4 to 5 chunks inside the 64 MB Infinity Cache) can keep most of the VRAM gain while recovering near-`2,125 t/s` prefill speed.
+5. Glimmer `500K` to `750K` recall with per-layer Quest budgets: Quest V2.1 already lifts `730K` decode to `132.1 t/s` (`+45%`), and `128`-token pages scored `3/3` at `500K` where `64`-token pages scored `1/3`. Adding a per-layer top-k budget (higher `topk` on retrieval-heavy NoPE layers) and auto-enabling Quest only above `384K` tokens can preserve `3/3` recall at `350K` and lift `500K` to `730K` recall from one setting.
+6. Upstream engine watchlist: track Radiance PR `#1630` (`kv-dcp` dynamic context pruning) and Strata's public `GSQ-2.75` (`31.71 GiB`) release plus any HIP port of `NCX_IDX_I8=1` (`#11037`).
 
 ## How to reproduce
 
@@ -137,7 +158,8 @@ The Radiance repository on Codeberg now requires a Codeberg login. Anonymous req
 | Path | Contents |
 |---|---|
 | [patches/](patches/README.md) | RDNA4 (`gfx1201`) patches for Radiance (including [Wave 1 to Wave 3](patches/radiance-wave3/README.md)) and ExLlamaV3, YAML recipes, Containerfiles, and `llama-swap` example |
-| [KLD-AND-KV-ANALYSIS.md](KLD-AND-KV-ANALYSIS.md) | 4-domain OOD KV-cache KLD and PR `#1743` sure-position overturn analysis across Glimmer and NemoChonk, with 22 raw receipts in `results/radiance-opt/` |
+| [KLD-AND-KV-ANALYSIS.md](KLD-AND-KV-ANALYSIS.md) | True-teacher 7-domain OOD KLD (untouched BF16 & native MXFP4 teachers, 20 local RX 9070 XT runs) plus KV-cache PR `#1743` sure-position overturn analysis |
+| [TERMINAL-BENCH-20.md](TERMINAL-BENCH-20.md) | Full `n=88` OpenEvals Terminal-Bench 2.1 validation (`80.7%*` / `71/88` on 2nd pass for timeouts; `77.3%` pass 1), vs top OpenEvals model families, and local `n=15` TB 2.0 knob ablation |
 | [deep-eng/](deep-eng/README.md) | Open-source `deep-eng-v1` benchmark (7 multi-file systems tasks, 49 hidden checks) |
 | [deep-eng-v2/](deep-eng-v2/README.md) | Open-source `deep-eng-v2` benchmark (2 Go 3D graphics engines, VM/GC, LSM-Tree, CRDT, and polyglot monorepo, 55 hidden checks) |
 | [models/](models/README.md) | Per-model measurements, tuning notes, and `infra-code-v1` details |
