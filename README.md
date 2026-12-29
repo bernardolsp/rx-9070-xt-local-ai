@@ -125,7 +125,7 @@ These seven follow-up items target the remaining hardware bottlenecks on 16 GB V
 
 ## How to reproduce
 
-1. Read [patches/README.md](patches/README.md) and apply `radiance-2.13.0-glimmer-turbo.patch`, `radiance-2.13.0-glimmer-rotkv.patch`, and `patches/radiance-wave3/radiance-2.13.0-wave3-full.patch` on Radiance `v2.13.0`.
+1. Read [patches/README.md](patches/README.md) and apply `radiance-2.13.0-glimmer-turbo.patch`, `radiance-2.13.0-glimmer-rotkv.patch`, `patches/radiance-wave3/00a-pr-1561-autochunk-checkpoint-inside.patch`, `patches/radiance-wave3/00b-pr-1685-dsa-score8-prefill.patch`, `patches/radiance-wave3/radiance-2.13.0-wave3-full.patch`, `patches/radiance-wave3/07-pr-1790-pixtral-resize.patch`, and `patches/radiance-wave4/radiance-2.13.0-wave4-delta.patch` on Radiance `v2.13.0`.
 2. Build with `-DRAD_WITH_HIP=ON -DRAD_GPU_TARGETS=gfx1201 -DRAD_WITH_FFMPEG=ON`.
 3. Copy a starter configuration from `patches/recipes/` (`glimmer-radiance-655k-i6r.yaml`, `glimmer-radiance-976k-i4r.yaml`, `nemochonk-radiance-384k-fp8.yaml`, or `qwen4-radiance-307k.yaml`) and optionally wire them into `recipes/llama-swap.example.yaml`.
 4. Run `python3 -B deep-eng/deep_eng_bench.py --self-test` or `python3 -B deep-eng-v2/deep_eng_v2_bench.py --self-test` to confirm your local test environment, then run against your server.
