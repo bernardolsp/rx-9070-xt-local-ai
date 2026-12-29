@@ -50,7 +50,6 @@ models:
         top_p?: 0.95
         top_k?: 64
         min_p?: 0.0
-        max_tokens?: 16384
 
   "glimmer-1.5-30b-1m":
     name: "Glimmer 1.5 30B IQ4R-S-V4 i8head (925K i4r KV, 3x parallel)"
@@ -64,7 +63,6 @@ models:
         top_p?: 0.95
         top_k?: 64
         min_p?: 0.0
-        max_tokens?: 16384
 
   "glimmer-1.5-30b-exl3":
     name: "Glimmer 1.5 30B EXL3-KFC (256K)"
@@ -108,5 +106,4 @@ models:
         top_p?: 0.95
         top_k?: 20
         min_p?: 0.0
-        max_tokens?: 24576
         reasoning_effort?: "low"
