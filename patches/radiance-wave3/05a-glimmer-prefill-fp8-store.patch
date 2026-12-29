@@ -1,8 +1,8 @@
 diff --git a/arch/museglimmer/museglimmer.cpp b/arch/museglimmer/museglimmer.cpp
-index 2fd9c884..cbf1142a 100644
+index c4940d1..4ff658e 100644
 --- a/arch/museglimmer/museglimmer.cpp
 +++ b/arch/museglimmer/museglimmer.cpp
-@@ -285,13 +285,16 @@ struct Model {
+@@ -297,13 +297,16 @@ struct Model {
  /* Declare runs once per rank of an instance, on the rank's own thread (spec §1, §9); every
   * instance's state is its slot's (rad_build_slot / rad_slot). */
  static Model g_model[MAX_SLOTS];
@@ -20,7 +20,7 @@ index 2fd9c884..cbf1142a 100644
      m = Model{};
      m.nm = Names(ctx->scope);
      RAD_ARCH_TRY(geom_from(m.g, meta, ctx, "bf16", RAD_BF16));
-@@ -801,8 +804,7 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
+@@ -813,8 +816,7 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
           * the separate ops. The attention op below asks for RAD_KV_BLOCK; the group's block size
           * can only be read back once that op has resolved, which is after this point. */
          if ((g.head_dim == 128 || g.head_dim == 256 || g.head_dim == 512) &&
@@ -30,7 +30,7 @@ index 2fd9c884..cbf1142a 100644
              const RadParam qp[] = {
                  RAD_RANGE("M", 1, g.max_tok), RAD_INT("head_dim", g.head_dim),
                  RAD_INT("n_head", g.n_head), RAD_INT("n_head_kv", g.n_head_kv),
-@@ -1447,6 +1449,7 @@ static void step(RadCtx* c, const RadBatch* batch) {
+@@ -1519,6 +1521,7 @@ static void step(RadCtx* c, const RadBatch* batch) {
   * row, so an automatic --mm-max-patches rounds to whole merged rows. */
  static int probe(const RadModelMeta* meta, RadArchProbe* out) {
      if (!meta || !out) return RAD_E_INVAL;
@@ -39,7 +39,7 @@ index 2fd9c884..cbf1142a 100644
      const char* chain = std::getenv("GLIMMER_RAD_CHAIN");
      if (chain && !std::strcmp(chain, "1") && muse_tree_drafter(meta)) out->chain_pays = RAD_CHAIN_SPEC;
 diff --git a/libr4d/CMakeLists.txt b/libr4d/CMakeLists.txt
-index 79ef7eb3..414a1cb1 100644
+index 79ef7eb..414a1cb 100644
 --- a/libr4d/CMakeLists.txt
 +++ b/libr4d/CMakeLists.txt
 @@ -205,6 +205,8 @@ set(R4D_UNITS
@@ -52,10 +52,10 @@ index 79ef7eb3..414a1cb1 100644
    # LiLiCorr's correlator: candidates, lattice attention, factor input, walk.
    # Inkling 2's attention (attn_paged_rel): the relative-position bias and the row sinks at head_dim
 diff --git a/libr4d/r4d_attn_paged_gqa8.hip b/libr4d/r4d_attn_paged_gqa8.hip
-index a69683cd..ad07ec2b 100644
+index f8aeafc..e4fdd4c 100644
 --- a/libr4d/r4d_attn_paged_gqa8.hip
 +++ b/libr4d/r4d_attn_paged_gqa8.hip
-@@ -747,6 +747,13 @@ extern "C" int GQ_SYM(r4d_rad_attn_decode_h128_gqa, _i8)(const RadArgs* a, RadSt
+@@ -685,6 +685,13 @@ extern "C" int GQ_SYM(r4d_rad_attn_decode_h128_gqa, _i8)(const RadArgs* a, RadSt
      return g8_decode_launch<128, 0, O_KVI8>(&r, stream);
  }
  #if R4D_ATTN_GQA == 16
@@ -69,7 +69,7 @@ index a69683cd..ad07ec2b 100644
  /* The rotated int4 and int6 caches at head_dim 128, gqa 16, page 16: a token's row is 132 and 196
   * bytes. Prefill and decode; the tree verify's rows live in the h128/gqa16 unit's tree launcher. */
  extern "C" int64_t GQ_SYM(r4d_rad_attn_prefill_h128_gqa, _i4r_scratch)(const RadArgs* a) {
-@@ -761,6 +768,8 @@ extern "C" int GQ_SYM(r4d_rad_attn_prefill_h128_gqa, _i4r)(const RadArgs* a, Rad
+@@ -699,6 +706,8 @@ extern "C" int GQ_SYM(r4d_rad_attn_prefill_h128_gqa, _i4r)(const RadArgs* a, Rad
      if (r.splits == 1 &&
          !(a->scratch && a->scratch_bytes >= (int64_t)r4d_decode_scratch(&r, 1, 0)))
          r.splits = 0;   /* no room for the one-segment split form: the plain form */
@@ -78,7 +78,7 @@ index a69683cd..ad07ec2b 100644
      return g8_prefill_launch<128, G8_P_OPT_128 | O_KVI4R, 0>(&r, (hipStream_t)s);
  }
  extern "C" int64_t GQ_SYM(r4d_rad_attn_decode_h128_gqa, _i4r_scratch)(const RadArgs* a) {
-@@ -788,6 +797,8 @@ extern "C" int GQ_SYM(r4d_rad_attn_prefill_h128_gqa, _i6r)(const RadArgs* a, Rad
+@@ -723,6 +732,8 @@ extern "C" int GQ_SYM(r4d_rad_attn_prefill_h128_gqa, _i6r)(const RadArgs* a, Rad
      if (r.splits == 1 &&
          !(a->scratch && a->scratch_bytes >= (int64_t)r4d_decode_scratch(&r, 1, 0)))
          r.splits = 0;   /* no room for the one-segment split form: the plain form */
@@ -88,7 +88,7 @@ index a69683cd..ad07ec2b 100644
  }
  extern "C" int64_t GQ_SYM(r4d_rad_attn_decode_h128_gqa, _i6r_scratch)(const RadArgs* a) {
 diff --git a/libr4d/r4d_attn_prefill_h256_gqa6.hip b/libr4d/r4d_attn_prefill_h256_gqa6.hip
-index a52aa36c..6bb9335d 100644
+index a52aa36..6bb9335 100644
 --- a/libr4d/r4d_attn_prefill_h256_gqa6.hip
 +++ b/libr4d/r4d_attn_prefill_h256_gqa6.hip
 @@ -113,6 +113,12 @@ __device__ __forceinline__ uint32_t pk_fp8x4_h(uint32_t lo, uint32_t hi) {
@@ -164,10 +164,10 @@ index a52aa36c..6bb9335d 100644
                      const r4d_u32x4 r = kreg[p];
                      #pragma unroll
 diff --git a/libr4d/r4d_plugin.h b/libr4d/r4d_plugin.h
-index 541c2b45..f6deabae 100644
+index 817d7e7..314cb97 100644
 --- a/libr4d/r4d_plugin.h
 +++ b/libr4d/r4d_plugin.h
-@@ -747,6 +747,7 @@ int  r4d_rad_ar_mhc_post_4rank(const RadArgs*, RadStream);
+@@ -755,6 +755,7 @@ int  r4d_rad_ar_mhc_post_4rank(const RadArgs*, RadStream);
  int r4d_rad_qk_norm_rope_gate     (const RadArgs*, RadStream);
  int r4d_rad_qk_norm_rope_gate_kv_store(const RadArgs*, RadStream);
  int r4d_rad_qk_norm_rope_gate_kv_store_streamed(const RadArgs*, RadStream);
@@ -177,7 +177,7 @@ index 541c2b45..f6deabae 100644
  /* -- the int8 GEMMs, the activation quantisers and the device sampler --
 diff --git a/libr4d/r4d_qkv_norm_rope.hip b/libr4d/r4d_qkv_norm_rope.hip
 new file mode 100644
-index 00000000..67c2652b
+index 0000000..67c2652
 --- /dev/null
 +++ b/libr4d/r4d_qkv_norm_rope.hip
 @@ -0,0 +1,342 @@
@@ -524,10 +524,10 @@ index 00000000..67c2652b
 +    return emit_rc;
 +}
 diff --git a/libr4d/r4d_rows.cpp b/libr4d/r4d_rows.cpp
-index c1ab1f41..2eff5da5 100644
+index aca6dcd..db0df1b 100644
 --- a/libr4d/r4d_rows.cpp
 +++ b/libr4d/r4d_rows.cpp
-@@ -2431,6 +2431,16 @@ static const RadConstraint cQkvNormRopeKvH128Bf16[] = {
+@@ -2451,6 +2451,16 @@ static const RadConstraint cQkvNormRopeKvH128Bf16[] = {
      C_EQ("head_dim", 128), C_IN("dtype", "bf16"),
      C_GE("block_size", 1), C_IN("kv_dtype", "bf16"),
  };
@@ -544,7 +544,7 @@ index c1ab1f41..2eff5da5 100644
  /* x is the message, pushed as 16B words, and the row is staged in LDS for the fragment store. */
  static const RadConstraint cArRmsNormQuantI8[] = {
      C_DIV("n", 16), C_LE("n", 30720), C_IN("dtype", "bf16"), C_EQ("world_size", 2), C_P2P,
-@@ -6228,6 +6238,21 @@ R4D_ROT_QK_ROWS(i4r, I4r, "4")
+@@ -6314,6 +6324,21 @@ R4D_ROT_QK_ROWS(i4r, I4r, "4")
  R4D_ROT_QK_ROWS(i6r, I6r, "6")
  #undef R4D_ROT_QK_ROWS
  
@@ -566,7 +566,7 @@ index c1ab1f41..2eff5da5 100644
  /* The same fold into a bf16 cache: the store is the two values the pair's kv_store_bf16 copies. */
  
  /* pair_argmax, the sandwich-norm joins and expert_scale. The joins and expert_scale have no
-@@ -6929,6 +6954,7 @@ extern "C" int rad_kernel_chain(int i) {
+@@ -7015,6 +7040,7 @@ extern "C" int rad_kernel_chain(int i) {
      static const char* const kChained[] = {
          "gemm_w4a8_nt_m64", "qkv_norm_rope_bf16",
          "qkv_norm_rope_kv_store_i8", "qkv_norm_rope_kv_store_bf16",
@@ -575,7 +575,7 @@ index c1ab1f41..2eff5da5 100644
           * plain, and the backend chains only the kernels named r4dchain* */
          "attn_decode_h256_gqa2_i8", "attn_decode_h256_gqa2_bf16kv",
 diff --git a/libr4d/r4d_selftest.cpp b/libr4d/r4d_selftest.cpp
-index b2317000..2292568f 100644
+index 0ed421d..bc7050b 100644
 --- a/libr4d/r4d_selftest.cpp
 +++ b/libr4d/r4d_selftest.cpp
 @@ -1676,6 +1676,102 @@ static void attn_numeric_case(const Plugin& pl, const char* name, int64_t head_d
@@ -681,7 +681,7 @@ index b2317000..2292568f 100644
  /* The sliding layers' windowed decode (attn_decode_h128_gqa16w_*, the WMMA split-KV kernel with
   * WIN) against the scalar windowed kernel it replaces at decode and verify heights
   * (attn_window_h128_gqa16_*), on the same operands: Muse Glimmer's geometry, 32 query heads over 2,
-@@ -18343,15 +18439,26 @@ static void qkv_norm_rope_numeric(const Plugin& pl) {
+@@ -17984,15 +18080,26 @@ static void qkv_norm_rope_numeric(const Plugin& pl) {
               * output above, then kv_store) against the one launch from the same inputs, at both
               * cache widths. Slots are unique with one row's negative (padding, which stores
               * nothing), and the caches start marked, so a stray or a missing store shows. --- */
@@ -716,7 +716,7 @@ index b2317000..2292568f 100644
                  const size_t cb = (size_t)(nb * cl.nkv * bs * rowe * esz);
                  std::vector<int32_t> hs((size_t)M);
                  for (int64_t m = 0; m < M; ++m) hs[(size_t)m] = (int32_t)((m * 37 + 3) % (nb * bs));
-@@ -18367,8 +18474,8 @@ static void qkv_norm_rope_numeric(const Plugin& pl) {
+@@ -18008,8 +18115,8 @@ static void qkv_norm_rope_numeric(const Plugin& pl) {
                  st_memset(dc[0], 0x5A, cb); st_memset(dc[1], 0x5A, cb);
                  dput_into(d3[0], hq); dput_into(d3[1], hk);
                  dput_into(d3[2], hv);
@@ -727,16 +727,7 @@ index b2317000..2292568f 100644
                  int r2 = launch_row(ks, { T(dk[1], RAD_BF16, { M, KD }), T(dv[1], RAD_BF16, { M, KD }),
                                            T(dsl, RAD_I32, { M }),
                                            T(dc[0], kvdt, { nb, cl.nkv, bs, rowe }) },
-@@ -39971,7 +40078,7 @@ static void mqa_attn_sparse_h256_case(const Plugin& pl, const char* row_name, bo
-             const float want = h_bf16(ho[i]), act = h_bf16(got[i]);
-             const float err = std::fabs(act - want);
-             max_err = std::max(max_err, err);
--            match = match && std::isfinite(act) && err <= 2e-3f + 0.015f * std::fabs(want);
-+            match = match && std::isfinite(act) && err <= (rbits ? 8e-3f : 2e-3f) + 0.015f * std::fabs(want);
-         }
-         ok(fmt("%s M=%lld heads=%lld max_err=%.4g", row_name, (long long)M, (long long)H, max_err).c_str(),
-            match, fmt("orc=%d drc=%d sy=%d", orc, drc, sy));
-@@ -41274,6 +41381,7 @@ static void device_phase(const Plugin& pl) {
+@@ -41006,6 +41113,7 @@ static void device_phase(const Plugin& pl) {
              };
              for (const auto& c : rot) attn_numeric_case(pl, c.nm, c.hd, c.gqa, c.q, c.kv, c.win, c.ctx, c.bs);
          }
@@ -744,7 +735,7 @@ index b2317000..2292568f 100644
          /* ...Qwen4-35B-A3B's QSA layers over 4-token pages: gqa 4 (four ranks) and gqa 8 (one or
           * two), every cache: a prefill, a long prefill that takes the KV split, a decode row and
           * a full verify block (q_len * gqa = 64). */
-@@ -44164,7 +44272,8 @@ static void device_phase(const Plugin& pl) {
+@@ -43892,7 +44000,8 @@ static void device_phase(const Plugin& pl) {
          gelu_mul_quant_i8_numeric(pl, true);
      }
      if (sel("qkv_norm_rope_bf16") || sel("qkv_norm_rope_kv_store_i8") ||
@@ -755,7 +746,7 @@ index b2317000..2292568f 100644
                                   "replaces\n");
          qkv_norm_rope_numeric(pl);
 diff --git a/tests/museglimmer_test.cpp b/tests/museglimmer_test.cpp
-index 26423b0e..9c7014e5 100644
+index 0b5bcce..0053bb4 100644
 --- a/tests/museglimmer_test.cpp
 +++ b/tests/museglimmer_test.cpp
 @@ -391,9 +391,11 @@ TEST(museglimmer_declares_its_vision_tower_when_the_engine_asks_for_it) {

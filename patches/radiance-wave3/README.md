@@ -1,38 +1,46 @@
 # Radiance v2.13.0 Wave 1 to Wave 3 patches for RX 9070 XT (gfx1201)
 
-This directory holds the combined patch and six modular patches that upgrade Radiance `v2.13.0` (`fdf733d9`, after `radiance-2.13.0-glimmer-turbo.patch`, `radiance-2.13.0-glimmer-rotkv.patch`, and PRs `#1552`, `#1561`, and `#1685`) for one 16 GB AMD Radeon RX 9070 XT (`gfx1201`) with 32 GB of DDR5 RAM and a 6-core Ryzen 5 7600X CPU.
+This directory holds the self-contained patch series that upgrades stock Radiance `v2.13.0` (`fdf733d9`, right after `radiance-2.13.0-glimmer-turbo.patch` and `radiance-2.13.0-glimmer-rotkv.patch`) for one 16 GB AMD Radeon RX 9070 XT (`gfx1201`) with 32 GB of DDR5 RAM and a 6-core Ryzen 5 7600X CPU.
+
+Both upstream prerequisite patches (`00a-pr-1561-autochunk-checkpoint-inside.patch` and `00b-pr-1685-dsa-score8-prefill.patch`) now ship directly in this folder, and the unnecessary dependency on closed PR `#1552` (CPU tail) has been removed. Both the combined path (`radiance-2.13.0-wave3-full.patch`) and the sequential modular path (`01` through `06`) apply cleanly with `git apply` and produce the exact same source tree byte-for-byte.
 
 Every patch below passed CPU unit tests, GPU `r4d_selftest` numerical oracle tests, and end-to-end benchmarks with zero swap growth. Every optimization that lost speed or quality in an A/B test was reverted and documented at the bottom of this file.
 
 ## Credits and upstream authors
 
-This stack builds directly on Radiance and 16 community pull requests from `StillDeadcode/radiance` on Codeberg (Codeberg requires an account to browse or clone). Credit goes to every author below:
+This stack builds directly on Radiance (`Apache-2.0`) and 19 community pull requests from `StillDeadcode/radiance` on Codeberg (Codeberg requires an account to browse or clone). Credit goes to every author below:
 
-- `@StillDeadcode` and Radiance contributors: Radiance `v2.13.0` engine, `libr4d` RDNA4 backend, `museglimmer`, `mistrallarge5`, and PRs `#1566`, `#1573`, and `#1685`.
-- `@ErikBAndersen`: PRs `#1552`, `#1561`, `#1657` (windowed decode rows for Muse Glimmer sliding layers), `#1743` (`--kld-ref` sure-position overturn counts), `#1745` (Muse Glimmer 400+ tool-call HTTP 400 fix and 20x faster chat template rendering), `#1767` (Muse Glimmer tool-channel text fallback), `#1781` (Muse Glimmer cold-prefill checkpoints), `#1782` (NemoChonk one-pass top-2048 SDSA selection), and `#1790` (Pixtral `pixtral_grid()` auto-resize so images larger than `mm-max-patches` shrink to fit instead of returning HTTP 400).
+- `@StillDeadcode` and Radiance contributors: Radiance `v2.13.0` engine, `libr4d` RDNA4 backend, `museglimmer`, `mistrallarge5`, and the `v2.13.0` fix for issue `#1573`.
+- `@ErikBAndersen`: PRs `#1561` (autochunk and `--checkpoint-inside`, rebased onto `v2.13.0` in `00a`; superseded upstream in `v2.14.0` by `--prefill-span` and PR `#1917`), `#1657` (windowed decode rows for Muse Glimmer sliding layers), `#1743` (`--kld-ref` sure-position overturn counts), `#1745` (Muse Glimmer 400+ tool-call HTTP 400 fix and 20x faster chat template rendering), `#1767` (Muse Glimmer tool-channel text fallback), `#1781` (Muse Glimmer cold-prefill checkpoints), `#1782` (NemoChonk one-pass top-2048 SDSA selection), `#1790` (Pixtral `pixtral_grid()` auto-resize so images larger than `mm-max-patches` shrink to fit instead of returning HTTP 400), and `#1552`/`#1785` (CPU tail experiments tested and kept off via `RADIANCE_CPU_TAIL=0`).
+- `@meeow`: PRs `#1685` (`libr4d` score8 4x-reuse DSA decode, NT K-cache loads, and double-buffered 8-wave tiled prefill in `00b`) and `#1752` (divide global `demand_mean_` by active classes in `Mover::balance`).
 - `@gostar`: PRs `#1796` (IQR activation scale prefetch and late single-buffer NT=4 prefetch), `#1798` (`kDmaBehindMax` raised from 2048 to 3584 to keep swap batches on the DMA queue), and `#1799` (port of TP4-Lab clamped SwiGLU fusion, paired chained `gemm_i8_kpar2_kernel`, and pack bounds guard), plus the `gostar77` Glimmer calibration dataset.
 - `@rescbr`: PR `#1749` (`--vision-tower-placement disk`, which loads vision encoders from NVMe on demand and frees 1.65 GiB of idle RAM on Glimmer and 3.11 GiB on NemoChonk).
+- `@xominous`: PR `#1566` (`mistrallarge5` DFlash-2 drafter support with `h128/gqa3` mixed-window NoPE attention).
 - `@demilenos`: PR `#1675` (Muse Glimmer fused attention gating and rotated `o_proj` quantization).
 - `@gregnetau`: PR `#1673` (`MADV_NOHUGEPAGE` on pinned host ranges to prevent `khugepaged` and KFD HMM stalls).
 - `@Hermsi1337`: PR `#1730` (`bf16` sigmoid router read fix in expert prefetch).
 - `@Sergey7210`: PR `#1751` (recycle prefill stager slots when a layer skips its last declared operation).
-- `@meeow`: PR `#1752` (divide global `demand_mean_` by active classes in `Mover::balance`).
 - `@Hero422`: PR `#1761` (fix the 240-VGPR register spill in `gemm_iq8r_tiled` inside `libr4d/r4d_gemm_8a8_prefill.h`).
 - `@rexnode`: Issue `#1656` bug report on PrefixCache checkpoint aging versus chain-wide block recency.
+- `@VolBog`: Issue `#1573` bug report on Qwen4 `high`-effort repetition loops.
 - `TP4-Lab`: Original `i8a8` paired decode GEMM and clamped SwiGLU fusion work ported in PR `#1799`.
+- `@KilluaHatake` (Abhishek Singh): Issue `#1` root-cause `gfx1201` disassembly and `volatile float*` fix in `block_sum` for ROCm 10.2 / AMD LLVM 24, plus catching the orphaned `tests/cputail_trellis_both_test.cpp` file (both fixed in this series).
+- `@udf` (Samara): Issue `#2` report catching the missing PR `#1561` prerequisite patch for Wave 4 and recipes (fixed by adding `00a`).
 - Quantizers and post-trainers: `nerkyor` (`Coder393-EfficientThink`), `chleba` (`Breadchonk v3.0`), `danielcherubini` (`NemoChonk-Nano-95B` Radiance quants), `dannybastos` (`Muse-Glimmer-1.5` Radiance quants), `rkcth` (`Qwen4-35B-A3B` Radiance quant), `spiritbuun`, and `mrv777`.
 
 ## Patch index
 
-Apply [`radiance-2.13.0-wave3-full.patch`](radiance-2.13.0-wave3-full.patch) for the complete verified build in one command. The numbered files (`01` through `06`) split the exact same work by subsystem for code review.
+Apply `00a` and `00b`, then apply [`radiance-2.13.0-wave3-full.patch`](radiance-2.13.0-wave3-full.patch) for the complete verified Wave 3 build in one command, followed by `07-pr-1790-pixtral-resize.patch`. The numbered files (`01` through `06`) split the exact same work as `radiance-2.13.0-wave3-full.patch` by subsystem for code review and produce the exact same tree byte-for-byte.
 
 | Patch file | Scope | Verification | Measured result on RX 9070 XT |
 |---|---|---|---|
-| [`radiance-2.13.0-wave3-full.patch`](radiance-2.13.0-wave3-full.patch) | Complete Wave 1 to Wave 3 diff on top of `v2.13.0` + `turbo` + `rotkv` + `#1552`/`#1561`/`#1685` | All CPU tests + GPU `r4d_selftest` + live 4-way hotswap | Glimmer 120K prefill `969 -> 2,125 t/s` (`2.19x`), `infra-code-v1` `100/100` in `67.0 s` (`393.9 t/s` peak), NemoChonk `512K` native `i6r` + disk Vision (`0` swap) |
+| [`00a-pr-1561-autochunk-checkpoint-inside.patch`](00a-pr-1561-autochunk-checkpoint-inside.patch) | Upstream PR `#1561` by `@ErikBAndersen` (rebased cleanly onto `v2.13.0`): host-tiered prefill autochunk and `--checkpoint-inside` | `config_test`, `sched_test`, `mistrallarge5_test`, live 65K turn-2 resume | Lifts NemoChonk 32K cold prefill from ~1,200 to ~4,000 t/s and hits 65,392 cached tokens in `0.701 s` on turn-2 resume |
+| [`00b-pr-1685-dsa-score8-prefill.patch`](00b-pr-1685-dsa-score8-prefill.patch) | Upstream PR `#1685` by `@meeow`: `libr4d` score8 4x-reuse DSA decode, NT K-cache loads, double-buffered 8-wave tiled prefill | `sdsa_device_test` + `r4d_selftest` | Speeds up NemoChonk SDSA scoring and prefill on `gfx1201` |
+| [`radiance-2.13.0-wave3-full.patch`](radiance-2.13.0-wave3-full.patch) | Complete Wave 1 to Wave 3 diff on top of `v2.13.0` + `turbo` + `rotkv` + `00a` + `00b` (byte-identical to `01` through `06`) | All CPU tests + GPU `r4d_selftest` + live 4-way hotswap | Glimmer 120K prefill `969 -> 2,125 t/s` (`2.19x`), `infra-code-v1` `100/100` in `67.0 s` (`393.9 t/s` peak), NemoChonk `512K` native `i6r` + disk Vision (`0` swap) |
 | [`01-upstream-16-prs.patch`](01-upstream-16-prs.patch) | 16 Codeberg PRs (`#1657`, `#1673`, `#1675`, `#1730`, `#1743`, `#1745`, `#1749`, `#1751`, `#1752`, `#1761`, `#1767`, `#1781`, `#1782`, `#1796`, `#1798`, `#1799`) | Upstream tests + live PNG Vision + 43K resume test | 43K partial prefix resume `10.33 s -> 0.23 s` (`44.8x`), disk Vision frees `+1.65 GiB` (Glimmer) and `+3.11 GiB` (NemoChonk), `-144` unchained NemoChonk launches |
 | [`02-fix-1656-prefix-cache-aging.patch`](02-fix-1656-prefix-cache-aging.patch) | Fix for issue `#1656` in `core/mem/prefix.cpp` and `tests/mem_test.cpp` | `mem_test`: 283 cases, 133,215 checks, 0 failures | Stops append-only coding sessions from losing active resume checkpoints while keeping tight-slot subagent eviction thresholds intact |
 | [`03-nemo-sdsa-rotkv-i6r-i4r.patch`](03-nemo-sdsa-rotkv-i6r-i4r.patch) | Rotated `i6r` and `i4r` SDSA Core KV cache (`mqa_attn_sparse_h256_i4r/i6r`) for `mistrallarge5` | `r4d_selftest` 1-ULP exact, 0 VGPR spills, `qdiff=0 sdiff=0` on fused `q128`/`q256` | Unlocks `512K` native VRAM on NemoChonk (`2.40 GiB` `i6r`), beats `FP8` KLD (`0.00270` vs `0.00285`), `3/3` Fieldpost at `350K` and `500K` |
-| [`04-glimmer-decode-fusions-ghq-m16.patch`](04-glimmer-decode-fusions-ghq-m16.patch) | Fused `postnorm_add_rmsnorm_had_quant_i8g`, 6x fused `attn_*_ghq` kernels, and `iqr_m16_kernel` `NT=1` VGPR slimming + `XS` prefetch | 32/32 + 12/12 GPU `r4d_selftest` byte-identical, 0 VGPR spills | Cuts `258` kernel launches per pass (`-206` postnorm + `-52` GHQ), drops `infra-code-v1` wall time `86.0 s -> 67.0 s` (`-22%`) with bit-exact `14,759` tokens |
+| [`04-glimmer-decode-fusions-ghq-m16.patch`](04-glimmer-decode-fusions-ghq-m16.patch) | Fused `postnorm_add_rmsnorm_had_quant_i8g` (with LLVM 24 `volatile float*` `block_sum` fix from issue `#1`), 6x fused `attn_*_ghq` kernels, and `iqr_m16_kernel` `NT=1` VGPR slimming + `XS` prefetch | 32/32 + 12/12 GPU `r4d_selftest` byte-identical on ROCm 7.x and 10.2, 0 VGPR spills | Cuts `258` kernel launches per pass (`-206` postnorm + `-52` GHQ), drops `infra-code-v1` wall time `86.0 s -> 67.0 s` (`-22%`) with bit-exact `14,759` tokens |
 | [`05a-glimmer-prefill-fp8-store.patch`](05a-glimmer-prefill-fp8-store.patch) | Fused `qkv_norm_rope_kv_store_i4r/i6r`, 2x FP8 E4M3 WMMA prefill legs (`RADIANCE_I4R_PREFILL_FP8=1`), and `shape_probe_ok` arena lending | `r4d_selftest` byte-identical store + `0 / 7,201` `#1743` sure flips vs `bf16` KV | Closes `!(glob && rot_kv)` bypass and combines with `max-num-batched-tokens: 1024` for `2,125.4 t/s` 120K cold prefill and `1,474.5 t/s` 350K prefill |
 | [`05b-glimmer-prefill-mall-28mb.patch`](05b-glimmer-prefill-mall-28mb.patch) | Opt-in MALL-resident 28 MB N-chunked `iqr_prefill_kernel` (`RADIANCE_IQR_PREFILL_MALL=1`) | `r4d_selftest --case gemm_iqr_tiled`: 12/12 shapes byte-identical | Shrinks Glimmer activation arena `598.6 -> 380.8 MiB` (`+220 MiB` VRAM returned to KV cache for full `786K` at `batch=1024`) |
 | [`06-glimmer-quest-v21-core.patch`](06-glimmer-quest-v21-core.patch) | Quest V2.1 page-level sparse global attention on Glimmer's 13 NoPE layers + `v.pos`/`v.vcrd` arena lending | `r4d_selftest`: 6/6 `i4r` + 6/6 `i6r` green (64/128-tok bounds, `+8K` swap, 131K needles, distractor head) | Lifts `730K` decode from `81 to 94 t/s` to `132.1 t/s` (`+45%`) with `0 B` VRAM overhead (pinned mapped GTT) and `0` HSA exceptions |
@@ -101,12 +109,43 @@ Result: `730K` Fieldpost decode jumped from `81 to 94 t/s` to `132.1 t/s` (`+45%
 
 ## How to apply and build
 
-Start from a clean `StillDeadcode/radiance` `v2.13.0` (`fdf733d9`) checkout that already has [`radiance-2.13.0-glimmer-turbo.patch`](../radiance-2.13.0-glimmer-turbo.patch), [`radiance-2.13.0-glimmer-rotkv.patch`](../radiance-2.13.0-glimmer-rotkv.patch), and PRs `#1552`, `#1561`, and `#1685` applied.
+Start from a clean `StillDeadcode/radiance` `v2.13.0` (`fdf733d9`) checkout. Every patch below applies cleanly with `git apply` (no fuzz and no external PR downloads).
+
+Combined path (recommended):
 
 ```sh
+git apply /path/to/patches/radiance-2.13.0-glimmer-turbo.patch
+git apply /path/to/patches/radiance-2.13.0-glimmer-rotkv.patch
+git apply /path/to/patches/radiance-wave3/00a-pr-1561-autochunk-checkpoint-inside.patch
+git apply /path/to/patches/radiance-wave3/00b-pr-1685-dsa-score8-prefill.patch
 git apply /path/to/patches/radiance-wave3/radiance-2.13.0-wave3-full.patch
 git apply /path/to/patches/radiance-wave3/07-pr-1790-pixtral-resize.patch
+# Optional Wave 4 upgrade:
+git apply /path/to/patches/radiance-wave4/radiance-2.13.0-wave4-delta.patch
+```
 
+Modular path (produces the exact same tree byte-for-byte as the combined path):
+
+```sh
+git apply /path/to/patches/radiance-2.13.0-glimmer-turbo.patch
+git apply /path/to/patches/radiance-2.13.0-glimmer-rotkv.patch
+git apply /path/to/patches/radiance-wave3/00a-pr-1561-autochunk-checkpoint-inside.patch
+git apply /path/to/patches/radiance-wave3/00b-pr-1685-dsa-score8-prefill.patch
+git apply /path/to/patches/radiance-wave3/01-upstream-16-prs.patch
+git apply /path/to/patches/radiance-wave3/02-fix-1656-prefix-cache-aging.patch
+git apply /path/to/patches/radiance-wave3/03-nemo-sdsa-rotkv-i6r-i4r.patch
+git apply /path/to/patches/radiance-wave3/04-glimmer-decode-fusions-ghq-m16.patch
+git apply /path/to/patches/radiance-wave3/05a-glimmer-prefill-fp8-store.patch
+git apply /path/to/patches/radiance-wave3/05b-glimmer-prefill-mall-28mb.patch
+git apply /path/to/patches/radiance-wave3/06-glimmer-quest-v21-core.patch
+git apply /path/to/patches/radiance-wave3/07-pr-1790-pixtral-resize.patch
+# Optional Wave 4 upgrade:
+git apply /path/to/patches/radiance-wave4/radiance-2.13.0-wave4-delta.patch
+```
+
+Build commands:
+
+```sh
 # HIP Release build for RX 9070 XT (gfx1201) with Vision enabled:
 CC=cc CXX=clang++-21 cmake -S . -B build-hip -GNinja \
   -DCMAKE_BUILD_TYPE=Release \
@@ -121,10 +160,15 @@ CC=cc CXX=clang++-21 cmake -S . -B build-cpu -GNinja \
   -DCMAKE_BUILD_TYPE=Release \
   -DRAD_WITH_HIP=OFF \
   -DRAD_BUILD_TESTS=ON
-ninja -C build-cpu mem_test museglimmer_test mistrallarge5_test arch_test
+ninja -C build-cpu mem_test museglimmer_test mistrallarge5_test mistrallarge5_vision_test mistrallarge5_moe_test mistrallarge5_sdsa_test rad_suite_core rad_suite_sched
+ctest --test-dir build-cpu --output-on-failure -R "^(mem_test|museglimmer_test|mistrallarge5_test|mistrallarge5_vision_test|mistrallarge5_moe_test|mistrallarge5_sdsa_test|config_test|sched_test|fleet_guard_test|fleet_config_test)$"
 ```
 
 If you change `abi/rad_op_schemas.h`, rebuild every kernel plugin (`ninja -C build-hip` with no subset target) so `libr4d`, `libref`, `libavx`, `libgeneric`, and architecture plugins stay ABI-aligned.
+
+## License
+
+Our original patches in this directory (`02`, `03`, `04`, `05a`, `05b`, and `06`, across all commits including `03840be`) are dual-licensed under `MIT-0 OR Apache-2.0` (see [`../../LICENSE`](../../LICENSE) and [`../../LICENSE-APACHE`](../../LICENSE-APACHE)). Upstream Radiance pull request patches (`00a`, `00b`, `01`, and `07`) remain under Radiance's `Apache-2.0` license. The combined patch (`radiance-2.13.0-wave3-full.patch`) and binaries built from it can be distributed under `Apache-2.0`. See the full provenance table in [`../README.md`](../README.md).
 
 ## Tested and rejected experiments
 

@@ -1,5 +1,5 @@
 diff --git a/libr4d/r4d_gemm_8a8_prefill.h b/libr4d/r4d_gemm_8a8_prefill.h
-index 130173e2..61a92132 100644
+index 130173e..61a9213 100644
 --- a/libr4d/r4d_gemm_8a8_prefill.h
 +++ b/libr4d/r4d_gemm_8a8_prefill.h
 @@ -112,7 +112,7 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
@@ -42,7 +42,7 @@ index 130173e2..61a92132 100644
      const uint16_t* sw_wave_t[kPTW];
  #pragma unroll
 diff --git a/libr4d/r4d_gemm_iqr.hip b/libr4d/r4d_gemm_iqr.hip
-index 0f26636e..054a453a 100644
+index 709f9cb..3bfee2e 100644
 --- a/libr4d/r4d_gemm_iqr.hip
 +++ b/libr4d/r4d_gemm_iqr.hip
 @@ -29,6 +29,7 @@
@@ -53,7 +53,7 @@ index 0f26636e..054a453a 100644
  
  /* The i8a8 narrow tile's grid and split rules and its finisher counters (r4d_gemm_i8a8.hip): a
   * split here sums each output as the int8 tile's does. */
-@@ -783,6 +784,7 @@ struct IqrPre {
+@@ -802,6 +803,7 @@ struct IqrPre {
      uint16_t* sc;          /* the fold scales the tile reads, or null where the scale buffer is */
      unsigned int* ctl;     /* three counters an N tile */
      uint32_t nbm;          /* the M bands: blocks an N tile */
@@ -61,7 +61,7 @@ index 0f26636e..054a453a 100644
  
      __device__ void begin(uint32_t bm, uint32_t bn, uint8_t* lds) const {
          (void)bm;
-@@ -813,7 +815,10 @@ struct IqrPre {
+@@ -832,7 +834,10 @@ struct IqrPre {
                  __syncthreads();
                  staged = true;
              }
@@ -73,7 +73,7 @@ index 0f26636e..054a453a 100644
              /* A unit's codes are fetched a unit ahead of its decode, so a wave's units do not
               * each wait out a memory round trip. */
              typename D::Raw cur = D::fetch(cc, rt, wave, lane, wave < c.nkb), nxt;
-@@ -827,7 +832,7 @@ struct IqrPre {
+@@ -846,7 +851,7 @@ struct IqrPre {
                  frag(w, tr, lane, s8);
  #pragma unroll
                  for (uint32_t h = 0; h < 2; ++h) {
@@ -82,7 +82,7 @@ index 0f26636e..054a453a 100644
                                   lane * kLaneBytes;
                      *(uint4*)d = s8[h].v;
                      *(uint4*)(d + 16) = s8[h].w;
-@@ -836,7 +841,7 @@ struct IqrPre {
+@@ -855,7 +860,7 @@ struct IqrPre {
              if (sc)
                  for (uint32_t i = tid; i < 16u * c.nkb; i += kPWaves * kWave) {
                      const uint32_t kb = i / 16u;
@@ -91,7 +91,7 @@ index 0f26636e..054a453a 100644
                          (uint16_t)fold_scale<F>(cc, rt * 16u + i % 16u, kb);
                  }
              __threadfence();
-@@ -870,15 +875,16 @@ __global__ __launch_bounds__(kPWaves * kWave) R4D_WAVES(6)
+@@ -889,15 +894,16 @@ __global__ __launch_bounds__(kPWaves * kWave) R4D_WAVES(6)
  void iqr_prefill_kernel(IqrPre<F> pre, const uint8_t* __restrict__ A, const float* __restrict__ Sa,
                          const uint8_t* __restrict__ W, const uint16_t* __restrict__ Sw,
                          uint16_t* __restrict__ C, uint32_t M, uint32_t K, uint32_t N, uint32_t a_ld,
@@ -111,7 +111,7 @@ index 0f26636e..054a453a 100644
      }
  }
  
-@@ -1110,8 +1116,49 @@ int m64_launch(const Operands& g, void* scratch, long long scratch_bytes, int sp
+@@ -1129,8 +1135,49 @@ int m64_launch(const Operands& g, void* scratch, long long scratch_bytes, int sp
  bool own_scales_serve(const Form& f) {
      return (f.scale == kBf16 && f.lrb == 0) || f.scale == kRowF32;   /* kRowF32: read in place */
  }
@@ -126,7 +126,7 @@ index 0f26636e..054a453a 100644
 + * RADIANCE_IQR_PREFILL_MALL_MB (default 28) is the plane budget per chunk. */
 +bool iqr_prefill_mall_enabled() {
 +    const char* e = std::getenv("RADIANCE_IQR_PREFILL_MALL");
-+    return !e || e[0] != '0' || e[1] != '\0';
++    return e && e[0] == '1' && e[1] == '\0';
 +}
 +long iqr_prefill_mall_mb() {
 +    const char* e = std::getenv("RADIANCE_IQR_PREFILL_MALL_MB");
@@ -162,7 +162,7 @@ index 0f26636e..054a453a 100644
  }
  
  template <class F>
-@@ -1119,27 +1166,41 @@ int tiled_launch(const Operands& g, void* scratch, long long scratch_bytes, RadS
+@@ -1138,27 +1185,41 @@ int tiled_launch(const Operands& g, void* scratch, long long scratch_bytes, RadS
      const Form f = form(g.word);
      if (!scratch || scratch_bytes < tiled_scratch(f, g.N, g.K)) return R4D_NO(RAD_E_SHAPE);
      if (g.N % kPBN || (uintptr_t)g.y->data & 15u) return R4D_NO(RAD_E_SHAPE);
@@ -216,10 +216,10 @@ index 0f26636e..054a453a 100644
  }
  
 diff --git a/libr4d/r4d_selftest.cpp b/libr4d/r4d_selftest.cpp
-index 4a98a247..5b0cce76 100644
+index bc7050b..6010447 100644
 --- a/libr4d/r4d_selftest.cpp
 +++ b/libr4d/r4d_selftest.cpp
-@@ -9448,6 +9448,140 @@ static void iqr_gemm_case(const Plugin& pl, const IqrCase& f, int64_t M, int64_t
+@@ -8959,6 +8959,144 @@ static void iqr_gemm_case(const Plugin& pl, const IqrCase& f, int64_t M, int64_t
      dfree_all();
  }
  
@@ -277,11 +277,15 @@ index 4a98a247..5b0cce76 100644
 +        for (int64_t j = 0; j < cbytes; ++j)
 +            row[j] = (uint8_t)(0x9e + (int)((n * 131 + j * 37) & 0xff));
 +    }
-+    for (size_t i = 0; i < p.data[(size_t)ia].size(); ++i)
-+        p.data[(size_t)ia][i] = (uint8_t)(int8_t)((int)((i * 37u + 11u) % 255u) - 127);
++    const uint32_t A = 0x9E3779u | 1u, Bc = 0x13579Bu;
 +    uint32_t* const ab = (uint32_t*)p.data[(size_t)p.find("trellis.mad")].data();
-+    ab[0] = 0x9E3779u | 1u;
-+    ab[1] = 0x13579Bu;
++    ab[0] = A;
++    ab[1] = Bc;
++    for (uint32_t st = 0; st < (1u << f.L); ++st) {
++        const uint32_t h = ((st & 0xFFFFFFu) * A + Bc) & 0x3F3F3F3Fu;
++        p.data[(size_t)ia][st] = (uint8_t)(int8_t)((int)((h & 0xFFu) + ((h >> 8) & 0xFFu) +
++                                                         ((h >> 16) & 0xFFu) + (h >> 24)) - 126);
++    }
 +    float* const sp = (float*)p.data[(size_t)is].data();
 +    for (int64_t n = 0; n < N; ++n)
 +        sp[n] = std::ldexp(1.0f + (float)(n % 64) / 64.0f, -9 - (int)(n % 4));
@@ -360,7 +364,7 @@ index 4a98a247..5b0cce76 100644
  /* moe_gemm_iqr against the dense IQR GEMM over the same expert buffers. Every expert is an IQR
   * weight (the computed trellis under one f32 scale a row, `run` rows a trellis run), in two classes
   * of their own rows and K; the routing is random with `drop` trailing dropped slots. The grouped
-@@ -42814,6 +42948,14 @@ static void device_phase(const Plugin& pl) {
+@@ -42403,6 +42541,14 @@ static void device_phase(const Plugin& pl) {
              for (const IqrCase& f : fs)
                  for (const auto& s : kIqrShapes) iqr_gemm_case(pl, f, s[0], s[1], s[2]);
              iqr_gemm_case(pl, { 6, 4, 0, 16, 1, false, true, true }, 278, 3584, 18944);

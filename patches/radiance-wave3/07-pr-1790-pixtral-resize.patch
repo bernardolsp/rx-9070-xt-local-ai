@@ -1,8 +1,8 @@
 diff --git a/core/config.cpp b/core/config.cpp
-index ab36fb4d9..a320d9987 100644
+index 52d967c..95db290 100644
 --- a/core/config.cpp
 +++ b/core/config.cpp
-@@ -1606,8 +1606,8 @@ const std::vector<ConfigOpt>& config_opts() {
+@@ -1627,8 +1627,8 @@ const std::vector<ConfigOpt>& config_opts() {
                  &Config::video_max_frame_tokens, 0, INT32_MAX, "the container's"),
          opt_opt_i("--image-tokens", "N",
                  "a token-budget processor's image budget (Gemma 4: 70, 140, 280, 560, 1120,\n"
@@ -14,7 +14,7 @@ index ab36fb4d9..a320d9987 100644
          opt_opt_i("--max-source-pixels", "N",
                  "the largest image or video frame the decoder accepts, before any resize\n"
 diff --git a/core/engine_server.cpp b/core/engine_server.cpp
-index 2059d334e..f50905acf 100644
+index 2059d33..f50905a 100644
 --- a/core/engine_server.cpp
 +++ b/core/engine_server.cpp
 @@ -804,7 +804,7 @@ int Engine::run_server() {
@@ -59,7 +59,7 @@ index 2059d334e..f50905acf 100644
              RAD_ERR("media: --image-tokens %d is more patches than one encoder pass holds "
                      "(--mm-max-patches %lld, %lld tokens)", *cfg_.image_tokens,
 diff --git a/core/mm/processor.cpp b/core/mm/processor.cpp
-index ceb420ce8..038886039 100644
+index ceb420c..0388860 100644
 --- a/core/mm/processor.cpp
 +++ b/core/mm/processor.cpp
 @@ -4,6 +4,7 @@
@@ -222,7 +222,7 @@ index ceb420ce8..038886039 100644
      resize_area_cv(f, (int32_t)w, (int32_t)h, &px);
      auto it = make_grid_item(c, Kind::Image, 1, (int32_t)(h / c.patch), (int32_t)(w / c.patch),
 diff --git a/core/mm/processor.h b/core/mm/processor.h
-index 7249b0900..f359f944b 100644
+index 7249b09..f359f94 100644
 --- a/core/mm/processor.h
 +++ b/core/mm/processor.h
 @@ -36,6 +36,7 @@
@@ -247,7 +247,7 @@ index 7249b0900..f359f944b 100644
          /* Radio's row is a tubelet's frames and then the picture's patch (Family::Radio). */
          if (family == Family::Radio) return 3LL * (1 + radio_tubelet) * patch * patch;
 diff --git a/tests/mistrallarge5_vision_test.cpp b/tests/mistrallarge5_vision_test.cpp
-index 8ddc73461..ed897f913 100644
+index 8ddc734..ed897f9 100644
 --- a/tests/mistrallarge5_vision_test.cpp
 +++ b/tests/mistrallarge5_vision_test.cpp
 @@ -622,6 +622,33 @@ TEST(mistrallarge5_vision_processor_follows_mistral_common) {
@@ -285,7 +285,7 @@ index 8ddc73461..ed897f913 100644
   * when a side grows) and the unchanged size, against the reference's matrices. */
  TEST(mistrallarge5_vision_resize_matches_opencv_inter_area) {
 diff --git a/tests/mm_test.cpp b/tests/mm_test.cpp
-index e3d753ec8..3ee08ff32 100644
+index e3d753e..3ee08ff 100644
 --- a/tests/mm_test.cpp
 +++ b/tests/mm_test.cpp
 @@ -36,6 +36,7 @@
@@ -381,7 +381,7 @@ index e3d753ec8..3ee08ff32 100644
      for (const GoldMuseSample& g : kGoldMuseSample) {
          VideoInfo info{};
 diff --git a/tests/nemotron35_test.cpp b/tests/nemotron35_test.cpp
-index 0937dbd13..dbeb9fede 100644
+index 0937dbd..dbeb9fe 100644
 --- a/tests/nemotron35_test.cpp
 +++ b/tests/nemotron35_test.cpp
 @@ -283,12 +283,12 @@ rad::mm::Frame image_frame(int f, int h, int w) {
@@ -420,4 +420,3 @@ index 0937dbd13..dbeb9fede 100644
  TEST(nemotron35_pixtral_rejects_incomplete_encoder_passes_and_unsupported_processor_options) {
      auto mk = vision_meta();
      auto ctx = build_ctx();
-

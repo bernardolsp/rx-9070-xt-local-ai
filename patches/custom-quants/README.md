@@ -78,3 +78,7 @@ These builds combine open work from:
 
 - **Weights & post-training:** [`@nerkyor`](https://huggingface.co/nerkyor/Muse-Glimmer-1.5-30B-Coder393-EfficientThink) (`Coder393-EfficientThink` RLOO), [`@chleba`](https://huggingface.co/chleba/breadchonk-nano-95b) (`Breadchonk v3.0` JEPA step-PRM + derailment DPO), Meta (`Muse-Glimmer-1.5-30B` & `Muse-Glimmer-1.5-30B-assistant`), and Mistral (`NemoChonk-Nano-95B`).
 - **Hessians, recipes & reference `.rad` containers:** [`@gostar77`](https://huggingface.co/datasets/gostar77/muse-glimmer-1.5-30b-iq6r-v4-calibration) (full 7-projection Glimmer Hessians), [`@dannybastos`](https://huggingface.co/dannybastos/Muse-Glimmer-1.5-30B-IQ4R-S-V4-DFlash2-Radiance) (`IQ4R-S-V4 i8head` recipe), [`@danielcherubini`](https://huggingface.co/danielcherubini/NemoChonk-Nano-95B-A7B-Preview-Radiance) (`EXPCALIB` `IQ2R-XL` and `IQ3R-S` containers + `ReLU²` `down`-projection asymmetry finding), and [`@StillDeadcode`](https://codeberg.org/StillDeadcode/radiance) (`Radiance v2.13.0`, `rad-convert`, and `qwen4-35b-a3b-iq4r-v4-df2-1215.rad`).
+
+## License
+
+Our build scripts, `.recipe` files, and `rad-convert-speedups.patch` in this directory are dual-licensed under `MIT-0 OR Apache-2.0` (see [`../../LICENSE`](../../LICENSE) and [`../../LICENSE-APACHE`](../../LICENSE-APACHE)). Prebuilt model weights remain under their upstream base model licenses (`Apache-2.0` for Muse Glimmer 1.5 and the Mistral-5 license for NemoChonk-Nano-95B).

@@ -1,5 +1,5 @@
 diff --git a/core/mem/prefix.cpp b/core/mem/prefix.cpp
-index 399fbca5..09f481b6 100644
+index 399fbca..09f481b 100644
 --- a/core/mem/prefix.cpp
 +++ b/core/mem/prefix.cpp
 @@ -465,11 +465,14 @@ CacheHit PrefixCache::lookup(const std::vector<int32_t>& tokens,
@@ -166,7 +166,7 @@ index 399fbca5..09f481b6 100644
      for (const BlockHash& h : gone) {
          auto it = ck_by_prefix_.find(h);
 diff --git a/core/mem/prefix.h b/core/mem/prefix.h
-index 7f07f314..466f24a5 100644
+index 7f07f31..466f24a 100644
 --- a/core/mem/prefix.h
 +++ b/core/mem/prefix.h
 @@ -574,9 +574,11 @@ public:
@@ -234,7 +234,7 @@ index 7f07f314..466f24a5 100644
      void unindex_ckpt(uint64_t session, const BlockHash& key);
      /* For the debug lines: whether `c` is its session's deepest snapshot, and seconds since a
 diff --git a/tests/mem_test.cpp b/tests/mem_test.cpp
-index f770bba9..3f253252 100644
+index f770bba..3f25325 100644
 --- a/tests/mem_test.cpp
 +++ b/tests/mem_test.cpp
 @@ -4380,6 +4380,175 @@ TEST(a_running_turn_does_not_evict_a_waiting_conversations_snapshot) {

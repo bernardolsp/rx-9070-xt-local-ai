@@ -1,5 +1,5 @@
 diff --git a/arch/mistrallarge5/mistrallarge5.cpp b/arch/mistrallarge5/mistrallarge5.cpp
-index f1cb1f63..b09df19b 100644
+index f1cb1f6..b09df19 100644
 --- a/arch/mistrallarge5/mistrallarge5.cpp
 +++ b/arch/mistrallarge5/mistrallarge5.cpp
 @@ -992,7 +992,8 @@ static int declare_mtp(RadBuilder* b, Model& m, const RadModelMeta* meta, const
@@ -59,7 +59,7 @@ index f1cb1f63..b09df19b 100644
          RAD_ARCH_TRY(NemoChonkMoe::expert_window(s.moe, world, ctx->rank, &m.moe_cfg,
                                                   ctx->expert_split));
 diff --git a/arch/mistrallarge5/rad_block_sdsa.h b/arch/mistrallarge5/rad_block_sdsa.h
-index aba52a08..220378ab 100644
+index aba52a0..220378a 100644
 --- a/arch/mistrallarge5/rad_block_sdsa.h
 +++ b/arch/mistrallarge5/rad_block_sdsa.h
 @@ -97,6 +97,9 @@ struct Sdsa {
@@ -123,7 +123,7 @@ index aba52a08..220378ab 100644
                       { w.qkv, w.slots, w.length }, { w.attn.x });
          if (!op_attn) return RAD_E_INVAL;
 diff --git a/libr4d/r4d_attn_mqa_sparse_h256.hip b/libr4d/r4d_attn_mqa_sparse_h256.hip
-index 8cc246e5..ff20ff18 100644
+index 8cc246e..ff20ff1 100644
 --- a/libr4d/r4d_attn_mqa_sparse_h256.hip
 +++ b/libr4d/r4d_attn_mqa_sparse_h256.hip
 @@ -43,6 +43,8 @@
@@ -727,7 +727,7 @@ index 8cc246e5..ff20ff18 100644
      const uint32_t mgx = r4d_cliff_rows((uint32_t)M, (uint32_t)heads, 1u);
      const dim3 mgrid(mgx, (unsigned)heads);
 diff --git a/libr4d/r4d_rows.cpp b/libr4d/r4d_rows.cpp
-index 5f8b95cd..e8b3644e 100644
+index 566a2e6..acefa9f 100644
 --- a/libr4d/r4d_rows.cpp
 +++ b/libr4d/r4d_rows.cpp
 @@ -1741,6 +1741,14 @@ static const RadConstraint cMqaSparseFp8ds[] = { C_GE("M", 1), C_LE("M", 65535),
@@ -762,7 +762,7 @@ index 5f8b95cd..e8b3644e 100644
  ROW_DEV_NOTUNE("dsa_quant_pow2_e4m3", "dsa_quant", "attn",
      "rows to E4M3 at one power-of-two f32 scale a row, no transform: a wave a row",
      "n 1..4096; x [R, n] or [rows, k n] read as k rows",
-@@ -7029,6 +7047,7 @@ extern "C" int rad_kernel_chain(int i) {
+@@ -7053,6 +7071,7 @@ extern "C" int rad_kernel_chain(int i) {
          "gdp_gate_norm_had_quant_i8g", "wres_write_bf16",
          "gdp_update_k128_bf16",
          "mqa_attn_sparse_h256_bf16", "mqa_attn_sparse_h256_fp8ds",
@@ -771,10 +771,10 @@ index 5f8b95cd..e8b3644e 100644
          "dsa_quant_pow2_e4m3", "kv_store_fp8ds",
          /* Gemma 3's decode layer: the GELU product, the bf16 cache's store, the 128-wide q|k|v
 diff --git a/libr4d/r4d_selftest.cpp b/libr4d/r4d_selftest.cpp
-index 6deee522..99d58341 100644
+index 603e04c..f70eeea 100644
 --- a/libr4d/r4d_selftest.cpp
 +++ b/libr4d/r4d_selftest.cpp
-@@ -39766,12 +39766,16 @@ static void kv_store_fp8ds_case(const Plugin& pl) {
+@@ -39491,12 +39491,16 @@ static void kv_store_fp8ds_case(const Plugin& pl) {
      dfree_all();
  }
  
@@ -794,7 +794,7 @@ index 6deee522..99d58341 100644
      const int64_t sel = 80;
      for (int64_t M : { 2, 20 }) for (int64_t H : { 16, 8, 6, 4 }) {
          std::vector<uint16_t> kvb((size_t)(slots_n * 2 * D)), q((size_t)(M * H * D));
-@@ -39780,7 +39784,20 @@ static void mqa_attn_sparse_h256_case(const Plugin& pl, const char* row_name, bo
+@@ -39505,7 +39509,20 @@ static void mqa_attn_sparse_h256_case(const Plugin& pl, const char* row_name, bo
          for (size_t i = 0; i < q.size(); ++i)
              q[i] = h_to_bf16(((int)(st_mix32((uint32_t)i * 5 + 9) % 2001) - 1000) * 0.003f);
          std::vector<uint8_t> hkv;
@@ -816,7 +816,7 @@ index 6deee522..99d58341 100644
              hkv.assign((size_t)(slots_n * row), 0);
              std::vector<int32_t> sm((size_t)slots_n);
              for (int64_t i = 0; i < slots_n; ++i) sm[(size_t)i] = (int32_t)i;
-@@ -39807,14 +39824,17 @@ static void mqa_attn_sparse_h256_case(const Plugin& pl, const char* row_name, bo
+@@ -39532,14 +39549,17 @@ static void mqa_attn_sparse_h256_case(const Plugin& pl, const char* row_name, bo
          RadArgs probe{};
          std::vector<RadParam> ps = { PI("M", M), PI("heads", H), PI("head_dim", D), PI("block_size", bs),
                                       PF("scale", 0.0625), PS("dtype", "bf16"),
@@ -836,7 +836,16 @@ index 6deee522..99d58341 100644
          std::vector<RadTensor> ht = { T(q.data(), RAD_BF16, { M, H, D }), T(hkv.data(), kdt, { pages, 1, bs, row }),
                                        T(slots.data(), RAD_I32, { M, sel }), T(len.data(), RAD_I32, { M }),
                                        T(ho.data(), RAD_BF16, { M, H * D }) };
-@@ -43589,6 +43609,14 @@ static void device_phase(const Plugin& pl) {
+@@ -39557,7 +39577,7 @@ static void mqa_attn_sparse_h256_case(const Plugin& pl, const char* row_name, bo
+             const float want = h_bf16(ho[i]), act = h_bf16(got[i]);
+             const float err = std::fabs(act - want);
+             max_err = std::max(max_err, err);
+-            match = match && std::isfinite(act) && err <= 2e-3f + 0.015f * std::fabs(want);
++            match = match && std::isfinite(act) && err <= (rbits ? 8e-3f : 2e-3f) + 0.015f * std::fabs(want);
+         }
+         ok(fmt("%s M=%lld heads=%lld max_err=%.4g", row_name, (long long)M, (long long)H, max_err).c_str(),
+            match, fmt("orc=%d drc=%d sy=%d", orc, drc, sy));
+@@ -43303,6 +43323,14 @@ static void device_phase(const Plugin& pl) {
              mqa_attn_sparse_h256_case(pl, "mqa_attn_sparse_h256_bf16", false);
          if (sel("mqa_attn_sparse_h256_fp8ds"))
              mqa_attn_sparse_h256_case(pl, "mqa_attn_sparse_h256_fp8ds", true);
@@ -852,7 +861,7 @@ index 6deee522..99d58341 100644
          if (sel("mla_attn_sparse_i8"))   mla_attn_sparse_case(pl, "mla_attn_sparse_i8",   true);
          if (sel("mla_attn_paged_tile_bf16")) {
 diff --git a/libref/ref_sdsa.cpp b/libref/ref_sdsa.cpp
-index b892ab9c..9688e79d 100644
+index b892ab9..9688e79 100644
 --- a/libref/ref_sdsa.cpp
 +++ b/libref/ref_sdsa.cpp
 @@ -14,6 +14,7 @@
@@ -963,7 +972,7 @@ index b892ab9c..9688e79d 100644
              for (int64_t c = 0; c < D; ++c) stt(out, ob + c, acc[(size_t)c] * inv);
          }
 diff --git a/tests/mistrallarge5_test.cpp b/tests/mistrallarge5_test.cpp
-index 53ff3510..1957b8eb 100644
+index 53ff351..1957b8e 100644
 --- a/tests/mistrallarge5_test.cpp
 +++ b/tests/mistrallarge5_test.cpp
 @@ -769,6 +769,86 @@ TEST(mistrallarge5_streams_the_sdsa_core_bf16) {

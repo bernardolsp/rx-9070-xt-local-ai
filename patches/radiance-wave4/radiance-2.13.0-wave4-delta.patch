@@ -1878,7 +1878,7 @@ index 050f082..fe58b16 100644
          if (std::find(refuse.begin(), refuse.end(), pos) != refuse.end()) return RAD_E_FULL;
          ++reserved;
 diff --git a/tests/sched_test.cpp b/tests/sched_test.cpp
-index 1e1b5bb..d3adee8 100644
+index 8840295..60907df 100644
 --- a/tests/sched_test.cpp
 +++ b/tests/sched_test.cpp
 @@ -4932,6 +4932,247 @@ TEST(a_cold_prefill_of_a_linear_state_model_runs_the_context_pass_for_the_last_w

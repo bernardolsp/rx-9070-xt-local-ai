@@ -1,6 +1,8 @@
 # Keep the findings repository limited to reviewed files.
 *
 !/.gitignore
+!/LICENSE
+!/LICENSE-APACHE
 !/README.md
 !/TLDR.md
 !/models/
