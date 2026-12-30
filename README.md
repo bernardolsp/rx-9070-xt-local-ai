@@ -27,7 +27,7 @@ All three active models run from one patched Radiance `v2.13.0` Wave 4 binary be
 |---|---|---|---|---|---|---|---|
 | Muse Glimmer 1.5 30B (`Coder393 Calib i8head`, `i6r` KV) | 524K (`#1823` reply-snapshot) | 3 | 229.7 avg / 394.6 peak (`-89.9%` re-prefill, `2.79x` TTFT) | 98.4 t/s | 2,125.4 t/s (120K) | 4.3 s | 100 / 120 / 100 / 100 |
 | Muse Glimmer 1.5 30B (`Coder393 Calib i8head`, `i4r` KV + Quest V2.1 + NoPE `alpha=0.15`) | 786K (`3/3` at 500K) | 3 | 218.0 avg / 352.3 peak (`109 t/s` at 500K, `132 t/s` at 730K) | 92.2 t/s | 1,974.5 t/s (`MALL=1`) | 4.3 s | 91 / 116 / 100 / 100 |
-| NemoChonk-Nano 95B (`Breadchonk v3.0 37G`, `i6r` KV + `copyless-residents`) | 512K native VRAM + disk Pixtral Vision | 1 | 115.2 avg / 132.3 peak (`+4.8%` code, `66.9 t/s` at 500K) | 98.3 t/s (`+6.9%`) | 3,744 to 4,964 t/s | 12.0 s | 99 / 120 / 100 / 100 |
+| NemoChonk-Nano 95B (`Breadchonk v5.0 37G`, `i6r` KV + `copyless-residents`) | 512K native VRAM + disk Pixtral Vision | 1 | 100.5 to 127.1 (`high` `infra-code` `100/100`) / 132.3 peak | 98.3 t/s | 3,606 to 4,964 t/s | 15.2 s | 100 / TB 2.1 `86.4%` (`76/88`) / 100 / 100 |
 | Qwen4-35B-A3B (`StillDeadcode 1215`, `INT8` KV) | 307K (text-only) | 3 | 235 (`low`) / 218 (`high`) to 283 t/s | 172 to 207 t/s | 8,435 t/s (16K) | 7.8 s | 87 (`T=1.0`) / not run / not run |
 | NemoChonk-Nano 95B ExLlamaV3 (`SC2.60bpw`, `Q4` KV, `rdna4-lab` + `#755/#794/#798/#788`) | 256K (+ streamed Vision) | 2 (at 128K) | 126.2 avg / 161.9 peak (`156.7 s` `infra-code-v1`) | 118.3 t/s | 4,000 to 4,384 t/s | 75 s | 100 / Feature eval 76.5 |
 
@@ -37,20 +37,20 @@ To measure quantization quality directly against untouched teachers and against 
 
 ### Full `n=88` OpenEvals Terminal-Bench 2.1 (`Pi`, `xhigh`, `2.5x` time limits)
 
-![16.7 GiB Desktop Quant vs Top OpenEvals TB 2.1 Models](assets/radiance-tb21-vs-openevals.png)
+![RX 9070 XT Quants vs Top OpenEvals TB 2.1 Models](assets/radiance-tb21-vs-openevals.png)
 
 ![Terminal-Bench 2.1 and 2.0 Validation](assets/radiance-terminal-bench-20.png)
 
-- On the exact OpenEvals Terminal-Bench 2.1 suite (`harborframework/terminal-bench-2.1@3e235df`, `88` tasks, `0` infra errors), our `16.66 GiB` calibrated Glimmer build passed `68 / 88` (`77.3%`, `95%` Wilson CI `67.5%` to `84.8%`, `7` agent timeouts) on pass 1 and **`71 / 88` (`80.7%*`, `95%` Wilson CI `71.2%` to `87.6%`, `2` timeouts, `93.7%` cache hits)** after a disclosed 2nd pass on only those `7` timed-out tasks locally on our RX 9070 XT (`-n 1`, `--override-cpus 8`).
-- Across all `116` rows in OpenEvals `tb21.json`, `80.7%*` ties `Muse-Glimmer-1.5-30B Q8_0` (`~32 GB`, H200) and `Ora 2.5bpw` (`~12 GB`, QAD/RCO) and ties for **third place among all model families**, behind only 95B+ datacenter and cloud models (`DeepSeek-V4.1-Flash FP8` `89.8%`, `NemoChonk-Nano-95B UD-Q4_K_XL` `87.5%`). Keep both `68 / 88` (raw pass 1) and `71 / 88` (timeout pass 2) visible together because retrying timed-out tasks at `T=1.0` adds a second sample on that subset and our build uses the `Coder393-EfficientThink` base checkpoint.
-- On our local RX 9070 XT `n=15` Terminal-Bench 2.0 knob ablation (`Pi`, `0 MiB` swap), dropping the legacy `6,144`-token thinking cap and raising `max_tokens` to `32,768` lifted `Breadchonk v4.0` from `10 / 15` to `11 / 15` (`73.3%`, `78.6%` non-timeout) while using fewer output tokens. Full tables, host split, and commands live in [TERMINAL-BENCH-20.md](TERMINAL-BENCH-20.md).
+- On the exact OpenEvals Terminal-Bench 2.1 suite (`harborframework/terminal-bench-2.1@3e235df`, `88` tasks, `0` infra errors), our `37.04 GiB` **`Breadchonk v5.0`** build (`eumesmobernas/Breadchonk-Nano-95B-v5-DownBoost-37G-Radiance`) ran 100% locally on one RX 9070 XT and 32 GB of RAM (`-n 1`, `--override-cpus 6`, `512K i6r`) and passed **`76 / 88` (`86.4%`, `95%` Wilson CI `77.7%` to `92.0%`, `0` agent timeouts, `96.6%` prefix cache hit, `11.0 h` wall)**. That trails datacenter H200 `NemoChonk-Nano-95B UD-Q4_K_XL` (`87.5%`) by one task and beats OpenEvals native MXFP4 (`79.5%`) by `+6.9` percentage points.
+- On the same `88`-task suite, our `16.66 GiB` calibrated Glimmer build passed `68 / 88` (`77.3%`, `7` timeouts) on pass 1 and **`71 / 88` (`80.7%*`, `95%` CI `71.2%` to `87.6%`, `2` timeouts, `93.7%` cache hits)** after a disclosed 2nd pass on only those `7` timed-out tasks locally on our RX 9070 XT (`-n 1`, `--override-cpus 8`). Across all `116` rows in OpenEvals `tb21.json`, `80.7%*` ties `Muse-Glimmer-1.5-30B Q8_0` (`~32 GB`, H200) and `Ora 2.5bpw` (`~12 GB`, QAD/RCO).
+- Both builds quantize fine-tunes (`chleba/breadchonk-nano-95b` `v5.0` and `Coder393-EfficientThink`). Full provenance (including hydrating `7` un-fetched Git-LFS verifier stubs and `2` Debian 11 `archive.debian.org` fallbacks on `Breadchonk v5.0`, plus the Glimmer timeout pass-2 split), tables, and Harbor commands live in [TERMINAL-BENCH-20.md](TERMINAL-BENCH-20.md).
 
 ### True-teacher KLD against untouched BF16 and native MXFP4 teachers
 
 ![True-Teacher KLD Validation](assets/radiance-true-teacher-kld.png)
 
 - Recording all four untouched teachers on a patched `gfx942` MI300X (`7` out-of-distribution domains, `27,422` to `27,775` positions) and scoring `20` local RX 9070 XT runs showed that our `16.66 GiB` calibrated Glimmer build cuts mean KLD by **`34.3%`** (`0.05828` to `0.03832`) and median KLD by **`56.5%`** compared with `dannybastos` (`16.61 GiB`), winning `7 / 7` domains with `0` sure-position flips on agent and coding domains.
-- Our `37.04 GiB` `Breadchonk-37G` build cuts mean KLD by **`15.5%`** (`0.05242` to `0.04428`) and p99 tail error by **`21.8%`** compared with `danielcherubini` `IQ2R-XL` (`34.71 GiB`), winning `7 / 7` domains with `0 MiB` swap. Repacking `Breadchonk v4.0` locally in `190` seconds (`rad-convert --reuse --changed`) lowered out-of-distribution perplexity further from `2.7076` to `2.6667`.
+- Our `37.04 GiB` `Breadchonk-37G` build cuts mean KLD by **`15.5%`** (`0.05242` to `0.04428`) and p99 tail error by **`21.8%`** compared with `danielcherubini` `IQ2R-XL` (`34.71 GiB`), winning `7 / 7` domains with `0 MiB` swap. Local `$0` repacks (`rad-convert --reuse --changed`, `88` Shard-1 BF16 tensors) lowered out-of-distribution perplexity from `2.7076` (`v3.0`) to `2.6667` (`v4.0`) to **`2.6562` (`v5.0`, `186` seconds; `2.6567` with production `512K i6r` KV)**.
 - Moving from `bf16` KV cache to 6-bit Hadamard-rotated `i6r` KV adds only `+0.00088` KL on Glimmer (`524K`) and `+0.00018` KL on Breadchonk (`512K`, beating `fp8` KV). Full 20-run tables and per-domain breakdowns live in [KLD-AND-KV-ANALYSIS.md](KLD-AND-KV-ANALYSIS.md).
 
 ## Wave 4 highlights: multi-turn cache, 500K recall, and 95B prefill
