@@ -1,22 +1,24 @@
-# Radiance v2.13.0 + Wave 3 patches recipe for Breadchonk v3.0 37.04 GiB down-boosted + MTP
+# Radiance v2.13.0 + Wave 5 patches recipe for Breadchonk v5.0 37.04 GiB down-boosted + MTP
 # Fits 16 GB RX 9070 XT + 32 GB DDR5 RAM with 512K NATIVE VRAM i6r KV + on-demand Pixtral Vision
 # and ZERO swap growth (+0.0 MiB across cold loads and live llama-swap hotswaps).
 #
 # Key upgrades over the earlier 320K text-only FP8 recipe:
 #   - Rotated i6r SDSA Core KV (03-nemo-sdsa-rotkv-i6r-i4r.patch): unlocks 524,288 tokens in
-#     2.40 GiB native VRAM while beating FP8 on 4-domain OOD KLD (0.002700 vs 0.002850, 0/7,432
-#     #1743 sure-position overturns) and MTP-3 acceptance (59.29% vs 57.95%).
+#     2.40 GiB native VRAM while beating FP8 on 7-domain OOD KLD (0.04446 vs 0.04486, 0 sure flips
+#     across 6/7 real domains) and MTP-3 acceptance (59.29% vs 57.95%).
 #   - Disk-placed Pixtral Vision (PR #1749 by @rescbr) + auto-resize (PR #1790 by @ErikBAndersen):
 #     keeps the 3.11 GiB vision tower on NVMe (0 B VRAM, 0 B idle RAM), shrinks images larger than
 #     mm-max-patches: 4096 (such as 1280x800 browser screenshots) to fit one encoder pass instead
 #     of returning HTTP 400, and releases RAM after the request completes. Requires -DRAD_WITH_FFMPEG=ON.
+#   - Wave 5 (#1902/#1914 CP-pipe fix + #1892 2-bit lm_head scan + #1852 chained relu2 + #1900
+#     heat-decay: 0.90): removes the #1901 prefetch CP-pipe stall and cools stale prefill experts
+#     quickly after long prompts (+36.2% post-32K decode, +31.5% live infra-code decode).
 #   - host-pool-mib: 21504 leaves ~4.6 GiB MemAvailable so vision + 512K stays at +0.0 MiB swap.
 #
-# Measured on RX 9070 XT 16 GB + 32 GB DDR5 + Ryzen 5 7600X:
-#   - General Chat Suite: 120/120 (100%)
-#   - infra-code-v1 (16K): 99/100 (50/50 coding, 115.2 t/s avg, 132.3 t/s peak)
-#   - Fieldpost 350K: 3/3 PASS (4,025.9 t/s cold prefill, 69.9 t/s decode, 89.45 s)
-#   - Fieldpost 500K: 3/3 PASS (3,585.4 t/s incremental prefill, 66.9 t/s decode, 44.77 s)
+# Measured on RX 9070 XT 16 GB + 32 GB DDR5 + Ryzen 5 7600X (Wave 5, Breadchonk v5.0):
+#   - OpenEvals Terminal-Bench 2.1 (n=88, Pi, xhigh->max, 100% local): 76/88 (86.4%, 0 TMO)
+#   - infra-code-v1 (high, 32K): 99-100/100 (50/50 coding, 132.2 t/s avg, 154.9 t/s peak, 127.3 wall t/s)
+#   - Fieldpost 350K: 3/3 PASS (4,037.6 t/s cold prefill, 55.9 t/s decode)
 #
 # Required environment variables:
 #   RADIANCE_HOME=/path/to/radiance_home
@@ -29,10 +31,11 @@ server:
 
 models:
   nemochonk-95b:
-    model: /path/to/models/breadchonk-v3-37g-downboost-mtp.rad
+    model: /path/to/models/breadchonk-v5-37g-downboost-mtp.rad
     tp: 1
     placement: expert_tiered
     copyless-residents: true
+    heat-decay: 0.90
     host-pool-mib: 21504
     host-headroom-mib: 1024
     kv-cache-dtype: i6r
@@ -58,9 +61,8 @@ models:
     checkpoint-inside: auto
     checkpoint-dtype: bf16
     checkpoint-slots: 8
-    thinking-token-budget: 6144
     temp: 1.0
     top-p: 1.0
     min-p: 0.005
-    reasoning-effort: low
-    reasoning-effort-map: medium=low,minimal=low,xhigh=max
+    reasoning-effort: high
+    reasoning-effort-map: medium=high,minimal=low,xhigh=max

@@ -25,6 +25,8 @@
 !/patches/radiance-wave3/*
 !/patches/radiance-wave4/
 !/patches/radiance-wave4/*
+!/patches/radiance-wave5/
+!/patches/radiance-wave5/*
 !/verify.py
 !/results/
 !/results/overview.csv
