@@ -808,6 +808,81 @@ index 233088e..4a648d3 100644
  
          /* Every destination must lie inside the weights pool. A copy past its end targets memory
           * the process does not own, which on this driver does not fault: the copy never completes
+diff --git a/core/engine_lora.cpp b/core/engine_lora.cpp
+index 0e097fd..82fc508 100644
+--- a/core/engine_lora.cpp
++++ b/core/engine_lora.cpp
+@@ -61,8 +61,8 @@ int read_targets(const std::string& dir, std::set<std::string>* out, std::string
+     for (const auto& m : *it) {
+         if (!m.is_string()) { *err = path + ": a target_modules entry is not a string"; return RAD_E_INVAL; }
+         std::string s = m.get<std::string>();
+-        const size_t dot = s.rfind('.');
+-        if (dot != std::string::npos) s = s.substr(dot + 1);
++        while (!s.empty() && s.front() == '.') s.erase(s.begin());
++        while (!s.empty() && s.back() == '.') s.pop_back();
+         if (!s.empty()) out->insert(s);
+     }
+     return RAD_OK;
+@@ -146,13 +146,25 @@ int Engine::lora_start() {
+     /* Every target is a module some rank carries adapters on. A leaf the model lacks, or holds
+      * only outside the trunk (embedding, lm_head, a tower, the drafter), would target nothing. */
+     if (!lora_targets_.count("*")) {
+-        std::set<std::string> carried;
++        std::set<std::string> carried_leaves, carried_mods;
+         for (const auto& r : ranks_)
+             for (const lora::Site& site : r->lora_sites)
+                 for (const lora::SiteSource& src : site.sources)
+-                    if (src.targeted) carried.insert(src.module.substr(src.module.rfind('.') + 1));
++                    if (src.targeted) {
++                        carried_leaves.insert(src.module.substr(src.module.rfind('.') + 1));
++                        carried_mods.insert(src.module);
++                    }
++        auto hit = [&](const std::string& x) {
++            if (carried_leaves.count(x) || carried_mods.count(x)) return true;
++            if (x.find('.') == std::string::npos) return false;
++            for (const std::string& m : carried_mods)
++                if (m.size() > x.size() && m[m.size() - x.size() - 1] == '.' &&
++                    m.compare(m.size() - x.size(), x.size(), x) == 0)
++                    return true;
++            return false;
++        };
+         for (const std::string& x : lora_targets_)
+-            if (!carried.count(x)) {
++            if (!hit(x)) {
+                 RAD_ERR("lora: the target module '%s' is no trunk linear of this model, so no "
+                         "adapter could land on it; leave it out of --lora-target-modules (or of "
+                         "the adapters' target_modules)", x.c_str());
+diff --git a/core/lora/lora.cpp b/core/lora/lora.cpp
+index 267b4c4..5c0a738 100644
+--- a/core/lora/lora.cpp
++++ b/core/lora/lora.cpp
+@@ -134,11 +134,23 @@ struct MapIndex {
+ /* Is checkpoint tensor `src` an adapter target? A token model: its leaf is in the target list and
+  * it is in the trunk. A generator: it is under a declared root, and its leaf is in the list or the
+  * list is "*". */
++bool target_match(const TargetSet& targets, const std::string& mod, const std::string& leaf) {
++    if (targets.count(leaf) || targets.count(mod)) return true;
++    for (const std::string& t : targets) {
++        if (t.find('.') == std::string::npos) continue;
++        if (mod.size() > t.size() && mod[mod.size() - t.size() - 1] == '.' &&
++            mod.compare(mod.size() - t.size(), t.size(), t) == 0)
++            return true;
++    }
++    return false;
++}
++
+ bool source_hit(const Program& prog, const TargetSet& targets, const std::string& src) {
+     std::string leaf;
+-    if (module_of(src, &leaf).empty()) return false;
+-    if (!gen_scope(prog)) return targets.count(leaf) && !excluded_source(src);
+-    if (!targets.count("*") && !targets.count(leaf)) return false;
++    const std::string mod = module_of(src, &leaf);
++    if (mod.empty()) return false;
++    if (!gen_scope(prog)) return target_match(targets, mod, leaf) && !excluded_source(src);
++    if (!targets.count("*") && !target_match(targets, mod, leaf)) return false;
+     for (const LoraRoot& r : prog.lora_roots)
+         if (src.compare(0, r.native.size(), r.native) == 0) return true;
+     return false;
 diff --git a/core/rad_core.h b/core/rad_core.h
 index 5bc79c9..425f516 100644
 --- a/core/rad_core.h

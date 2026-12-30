@@ -35,6 +35,7 @@ The file [`radiance-2.13.0-wave5-delta.patch`](radiance-2.13.0-wave5-delta.patch
 | `#1866` | `@ErikBAndersen` | Enables single-card `prefetch_beside` weight reads on `qwen4exp_fp8` while a drafter is active | Included in the Qwen4 `+43.8%` code and `+3.4%` prose step before `#1892` |
 | `#1868` | `@Hermsi1337` | Runs only the minimum adaptive draft rounds after a step that succeeded on a suffix lookup copy | `sched_test` passed |
 | `#1881` | `@eniga` | Splits long AQL DMA copy lists across ring chunks and maps Glimmer's `bash.exec` tool name to `bash` in `chatparse` | `device_test` (`memcpy_list_longer_than_its_ring_is_handed_over_in_parts`) and `chatparse_test` passed |
+| Local `core/lora` fix | Repo | Preserves dotted `target_modules` suffixes (`shared_experts.w2`, `ffn.ffn.w2`, `attention.wo`) in `core/engine_lora.cpp` and `core/lora/lora.cpp` so Mistral 5 Nano MoE adapters do not collide with routed `experts.*.w2` (`moe_gemm_q`) | `config_test` and `lora_test` (`2/2`) passed. Unlocks our `4.5 MB` rank-3 Breadchonk OpenUncensored PEFT LoRA (`100/100` `infra-code-v1` at `125.6 tok/s`, `0/6` refusals, `5.56 MiB` VRAM). See [../../LORA-GUIDE.md](../../LORA-GUIDE.md) |
 
 ## Why Wave 4 suffered from issue `#1901`
 
