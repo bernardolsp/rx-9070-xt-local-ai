@@ -13,7 +13,7 @@ apiKeys:
 hooks:
   on_startup:
     preload:
-      - "glimmer-1.5-30b"
+      - "nemochonk-95b"
 
 profiles:
   "interactive":
